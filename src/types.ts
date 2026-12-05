@@ -1,0 +1,362 @@
+export type Verdict =
+  | 'LIKELY TRUE'
+  | 'LIKELY FALSE'
+  | 'MISLEADING'
+  | 'PARTIALLY TRUE'
+  | 'UNVERIFIED'
+  | 'OPINION'
+  | 'SATIRE'
+  | 'MANIPULATED MEDIA';
+
+export type Confidence = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export type ClaimType =
+  | 'Political / Regulatory'
+  | 'Scientific / Medical'
+  | 'Economic / Financial'
+  | 'Digital / Social Media'
+  | 'Digital / Media'
+  | 'Disaster & Emergency'
+  | 'Historical'
+  | 'Opinion / Editorial';
+
+export type Verifiability = 'Verifiable' | 'Partially Verifiable' | 'Subjective / Unverifiable';
+
+export interface ExtractedClaim {
+  id: string;
+  claim: string;
+  entities: string[];
+  dateContext?: string;
+  claimType: ClaimType;
+  verifiability: Verifiability;
+  originalLanguage?: string;
+}
+
+export type EvidenceStance = 'SUPPORTING' | 'CONTRADICTING' | 'CONTEXT' | 'NEUTRAL';
+
+export type SourceTier =
+  | 'TIER_1_PRIMARY' // Government gazette, official institution, peer-reviewed scientific paper
+  | 'TIER_2_REPUTABLE_FACTCHECK' // Reuters, AP, AFP, Snopes, PIB Fact Check
+  | 'TIER_3_SECONDARY' // Major news outlets, syndicated reporting
+  | 'TIER_4_UNVERIFIED'; // Social post, unverified blog
+
+export interface EvidenceItem {
+  id: string;
+  title: string;
+  publisher: string;
+  url: string;
+  publishedDate?: string;
+  finding: string;
+  stance: EvidenceStance;
+  sourceTier: SourceTier;
+  credibilityScore: number; // 0 - 100
+}
+
+export interface SourceAssessment {
+  publisher: string;
+  domain?: string;
+  quality: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN';
+  reason: string;
+  biasRating?: string;
+  factCheckingHistory?: string;
+  ownership?: string;
+}
+
+/** A saved verification as returned by GET /api/auth/bookmarks. */
+export interface BookmarkedVerification extends VerificationResult {
+  bookmarkId: string;
+  bookmarkedAt: string;
+  notes?: string;
+}
+
+export interface SourceArticle {
+  title: string;
+  description: string;
+  url: string;
+  publishedAt?: string;
+  source: string;
+  image?: string;
+}
+
+/** Why the article list is what it is; the UI must never present placeholders as live articles. */
+export type SourceArticlesStatus = 'ok' | 'no_results' | 'not_configured' | 'unavailable' | 'invalid_domain';
+
+export interface SourceArticlesResponse {
+  articles: SourceArticle[];
+  status: SourceArticlesStatus;
+  message?: string;
+}
+
+/** Verdict buckets shown on the Source Intelligence dashboard. */
+export interface VerdictBreakdown {
+  verified: number;
+  false: number;
+  misleading: number;
+  unverified: number;
+}
+
+/** Platform-wide counts computed from saved verifications (counts only, no claim content). */
+export interface VerificationStats {
+  totals: VerdictBreakdown & { total: number };
+  /** Last six calendar months (UTC), oldest first; months with no checks are zero-filled. */
+  monthly: Array<VerdictBreakdown & { month: string; label: string }>;
+}
+
+export interface SourceClaimVerification {
+  title: string;
+  rating: string;
+  url: string;
+  publisher: string;
+  date?: string;
+  claimant?: string;
+}
+
+/** checked = the fact-check search ran; not_configured / failed = it could not run, so "not verified" means "unknown". */
+export type SourceClaimVerificationStatus = 'checked' | 'not_configured' | 'failed';
+
+export interface SourceClaimVerificationResponse {
+  success?: boolean;
+  hasVerified: boolean;
+  status?: SourceClaimVerificationStatus;
+  /** Why the search could not run (shown to the user). */
+  message?: string;
+  verifications: SourceClaimVerification[];
+  sourceDomain: string;
+  claim: string;
+}
+
+export interface VideoFrameAnomaly {
+  frameIndex: number;
+  timestamp: string;
+  anomalyScore: number; // 0 - 100
+  note: string;
+  previewColor?: string;
+}
+
+/**
+ * Single-image noise-level analysis (wavelet noise residual). It only measures how strong the image's noise is;
+ * nothing is matched against a camera (this is not PRNU camera fingerprinting).
+ */
+export interface NoiseLevelAnalysis {
+  noiseBand: 'flat' | 'typical' | 'strong';
+  status: string;
+  noiseVariance: number; // variance of the wavelet noise residual
+  residualPattern?: string;
+  heatmapDataUrl?: string;
+}
+
+// ====================== Image authenticity pipeline ======================
+
+export type ImageSignalId = 'c2pa' | 'ai_classifier' | 'metadata' | 'manipulation' | 'reverse_search';
+
+/** ran = produced a result; unavailable = not configured/installed; error = failed or timed out; skipped = not applicable. */
+export type ImageSignalStatus = 'ran' | 'unavailable' | 'error' | 'skipped';
+
+/** What a signal's result points towards. 'context' = informational only (it never moves the verdict on its own). */
+export type ImageSignalFinding = 'supports_real' | 'neutral' | 'suspicious' | 'manipulated' | 'ai_generated' | 'context';
+
+export interface ImageSignalResult {
+  id: ImageSignalId;
+  label: string;
+  status: ImageSignalStatus;
+  finding: ImageSignalFinding;
+  strength: 'weak' | 'moderate' | 'strong';
+  /** Short, plain-language result shown to the user. */
+  summary: string;
+  /** Provider / engine that produced the result, e.g. "Sightengine (genai)". */
+  engine?: string;
+  /** 0–1 score when the signal produces one (AI probability, TruFor tamper score). */
+  score?: number;
+  details?: Record<string, any>;
+  durationMs?: number;
+}
+
+export type ImageVerdict = 'likely_real' | 'suspicious' | 'likely_ai_generated' | 'inconclusive';
+
+export interface ImagePipelineReport {
+  verdict: ImageVerdict;
+  verdictLabel: string;
+  /** Confidence in the verdict, 0–100. Capped below 100 by design (IMAGE_MAX_CONFIDENCE, default 95). */
+  confidence: number;
+  /** Rules that produced the verdict, in plain language. */
+  reasons: string[];
+  signals: ImageSignalResult[];
+  thresholds: { aiFake: number; aiSuspicious: number; manipulation: number; maxConfidence: number };
+  /** TruFor localization heatmap (live response only; not stored in history). */
+  manipulationHeatmapDataUrl?: string;
+}
+
+export interface MediaForensicsReport {
+  /** Combined five-signal image verdict (images only). */
+  imagePipeline?: ImagePipelineReport;
+  mediaType: 'image' | 'video';
+  assessment: 'Likely Authentic' | 'Potentially Manipulated' | 'Synthetic / Digital Render' | 'Synthetic / AI-Generated' | 'Misleading Context' | 'Inconclusive';
+  confidence: Confidence;
+  exifData?: {
+    cameraMake?: string;
+    cameraModel?: string;
+    softwareUsed?: string;
+    originalDate?: string;
+    resolution?: string;
+    gpsCoordinates?: string;
+    compressionSignature?: string;
+    /** 'Not checked' for videos and non-JPEG images (EXIF is only read from JPEG). */
+    metadataIntegrity: 'Intact' | 'No EXIF found' | 'Modified' | 'Not checked';
+  };
+  elaScore?: number; // 0 - 100 Error Level Analysis anomaly
+  elaHeatmapDataUrl?: string;
+  analysisEngines?: string[];
+  aiGeneratedProbability?: number; // 0 - 100
+  syntheticProbability?: number;
+  noiseAnalysis?: NoiseLevelAnalysis;
+  manipulationIndicators: string[];
+  limitations: string[];
+  originalContextFound?: boolean;
+  originalEarliestDate?: string;
+  originalSourceUrl?: string;
+  reverseContextNote?: string;
+  frameAnalysis?: VideoFrameAnomaly[];
+}
+
+export interface VerificationSourceCitation {
+  title: string;
+  publisher: string;
+  url: string;
+  type: string;
+}
+
+export interface VerificationResult {
+  id: string;
+  timestamp: string;
+  inputType: 'text' | 'url' | 'image' | 'video' | 'social';
+  inputContent: string;
+  language: string;
+  verdict: Verdict;
+  confidence: Confidence;
+  claim: string;
+  extractedClaims: ExtractedClaim[];
+  summary: string;
+  supporting_evidence: EvidenceItem[];
+  contradicting_evidence: EvidenceItem[];
+  context: string[];
+  source_assessment: SourceAssessment;
+  ai_explanation: string;
+  limitations: string[];
+  sources: VerificationSourceCitation[];
+  media_forensics?: MediaForensicsReport;
+  modelVersion: string;
+  safetyDisclaimer: string;
+  /** false when the AI could not be reached and nothing was checked; such results are not saved. */
+  analysisPerformed?: boolean;
+  sharesOrViews?: number;
+}
+
+/**
+ * Hand-curated facts about a well-known source. Only checkable facts live here (founding year, ownership,
+ * type, IFCN listing); no reliability scores, because none can be computed from TruthCheck's data.
+ */
+export interface SourceProfile {
+  id: string;
+  publisher: string;
+  domain: string;
+  sourceType: string;
+  ownership?: string;
+  foundedYear?: number;
+  /** true = listed as an IFCN signatory when curated; undefined = not claimed either way. Status expires, so link to the IFCN list. */
+  ifcnSignatory?: boolean;
+  description?: string;
+}
+
+/** How often a domain was used as evidence in real (non-demo) TruthCheck verifications. */
+export interface SourceUsage {
+  /** Number of verifications that cited this domain (as a source or as evidence). */
+  citedIn: number;
+  supportingEvidence: number;
+  contradictingEvidence: number;
+  /** Verdicts of the claims this source was used for. Describes the claims, not the source's accuracy. */
+  claimVerdicts: VerdictBreakdown;
+  lastCitedAt: string | null;
+}
+
+export interface SourceIntelligenceEntry extends SourceProfile {
+  /** true when the profile comes from the curated list; false when the domain was only seen in verifications. */
+  curated: boolean;
+  usage: SourceUsage;
+}
+
+
+
+
+export interface BotMessage {
+  id: string;
+  sender: 'user' | 'bot';
+  text?: string;
+  mediaType?: 'text' | 'image' | 'voice' | 'url';
+  mediaUrl?: string;
+  audioDurationSeconds?: number;
+  timestamp: string;
+  status: 'sent' | 'processing' | 'delivered';
+  verificationCard?: {
+    verdict: Verdict;
+    confidence: Confidence;
+    claim: string;
+    why: string;
+    sources: { title: string; publisher: string; url: string }[];
+    fullAnalysisId?: string;
+  };
+}
+
+export interface SocialPost {
+  id: string;
+  platform: 'X' | 'Reddit' | 'Facebook' | 'Telegram' | 'Web';
+  author: string;
+  handle: string;
+  avatar: string;
+  content: string;
+  timestamp: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'none';
+  likes: number;
+  reposts: number;
+  detectedClaim: string;
+  verdictBadge: Verdict;
+  confidence: Confidence;
+  verificationResult: VerificationResult;
+}
+
+export interface SupportedLanguage {
+  code: string;
+  name: string;
+  nativeName: string;
+  sampleQuery: string;
+  region: string;
+}
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  avatar_url?: string;
+  createdAt: string;
+}
+
+export interface AuthResponse {
+  message?: string;
+  token?: string;
+  user?: User;
+  error?: string;
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+}
+
+export interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+  role?: string;
+}
+

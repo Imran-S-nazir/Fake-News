@@ -1,0 +1,109 @@
+# TruthCheck — Evidence-Based News Verification
+
+Full-stack fake-news / misinformation checker: React + Vite frontend, Express + SQLite backend,
+Gemini for claim analysis and vision, and a Python (OpenCV + PyWavelets) worker for pixel forensics.
+
+## Features
+
+- **Verify text** claims, **article URLs** (the server fetches and reads the article), **images** and **videos** (URL or file upload)
+- **Media forensics**: image noise-level analysis (not camera identification), Error Level Analysis heatmap, EXIF metadata, video frame anomalies, and AI visual inspection
+- **Multilingual** checks (English, Hindi, Hinglish, Bengali, Tamil, Telugu, Marathi), with answers in the chosen language
+- **Social post scanner** and a **WhatsApp-style verification bot** (text, image attachments, voice input)
+- **Voice input** through the browser's speech recognition (Chrome / Edge)
+- **Accounts**, per-user **history** and **bookmarks** stored in SQLite (`truthcheck.db`)
+- **Source intelligence**: publisher reliability metrics, recent articles (NewsAPI) and Google Fact Check lookups
+
+## Run locally
+
+**Prerequisites:** Node.js **22.5+** (uses the built-in `node:sqlite`), and optionally Python 3.9+ for pixel forensics.
+
+1. Install dependencies:
+   ```bash
+   npm install
+   pip install -r requirements.txt   # optional, enables noise / ELA / video frame analysis
+   ```
+2. Copy `.env.example` to `.env` and set `GEMINI_API_KEY` (other keys are optional).
+3. Start the dev server:
+   ```bash
+   npm run dev
+   ```
+4. Open http://localhost:3001 and register an account (the server prints the URL; if port 3001 is busy it picks the next free one).
+
+   There is no built-in demo account: every user registers first, then signs in.
+
+   Login tokens are signed with `JWT_SECRET` if it is at least 32 characters; otherwise the server generates a random
+   secret once and keeps it in the database.
+
+### Production build
+
+```bash
+npm run build
+npm start
+```
+
+## Image authenticity pipeline
+
+Every image (upload, pasted with Ctrl+V on the Media page, or URL) is checked with five independent signals. They run
+in parallel, and each one fails on its own without breaking the others. A combiner then turns them into one verdict:
+**Likely real**, **Suspicious: needs review**, **Likely AI-generated** or **Inconclusive**. The confidence is capped
+at 95% (`IMAGE_MAX_CONFIDENCE`), and each signal's result is shown to the user.
+
+| Signal | What it checks | Needs |
+|---|---|---|
+| Content Credentials (C2PA) | Signed provenance manifest: AI-generated declaration, tampering after signing, trusted camera capture | `pip install c2pa-python` (in `requirements.txt`); optional `C2PA_TRUST_ANCHORS` |
+| AI-image classifier | Probability the image is AI-generated | `SIGHTENGINE_API_USER` + `SIGHTENGINE_API_SECRET`, or `HIVE_API_KEY` |
+| Metadata consistency | AI-generator tags (IPTC DigitalSourceType, Stable Diffusion / ComfyUI PNG text), retouching apps, editing software, resize/date mismatches, AI-typical sizes | nothing |
+| Manipulation (TruFor) | Splicing / copy-move / inpainting detection and a localization heatmap | TruFor install (below) |
+| Reverse image search | Where else the image appears online (context only; never changes the verdict) | `GOOGLE_VISION_API_KEY` |
+
+**Verdict rules** (`server/imageSignals/combine.ts`; thresholds configurable in `.env`):
+1. **Likely AI-generated**: C2PA declares AI, metadata names an AI generator, or classifier ≥ 0.9.
+2. **Suspicious**: classifier 0.5–0.9, TruFor ≥ 0.5, C2PA broken by later edits, face-retouching app in the metadata, or (when no classifier is configured) Gemini's visual estimate ≥ 50%.
+3. **Likely real**: classifier < 0.5 (with no other red flags), or trusted C2PA records a camera capture.
+4. Otherwise **Inconclusive**. Gemini's estimate is only a labelled fallback: on its own it can never give "likely AI-generated" or "likely real".
+
+Confidence is also capped by how many signals actually ran (55% + 10% per signal), so an answer based on a single
+check is never presented as near-certain.
+
+**Access and cost control:** image and video checks need a signed-in user on every route that runs them
+(`/api/media/forensics`, `/api/verify` and `/api/analyze/image|video` with media, `/api/bot/message` with an attachment).
+They are rate limited per user (default 20 per hour) and server-wide (default 200 per hour); over the limit the API
+returns `429` with `Retry-After`. Text checks are unchanged. Counters are in memory, so they reset on restart and are
+per process (move them to Redis if you run several instances).
+
+**Privacy:** when their keys are set, images are sent to Sightengine/Hive and Google Cloud Vision. Gemini already receives them.
+
+### Installing TruFor (optional)
+
+TruFor ([grip-unina/TruFor](https://github.com/grip-unina/TruFor)) needs PyTorch and its pretrained weights. A GPU is
+strongly recommended; on CPU expect tens of seconds per image. **Its licence allows non-commercial research use only.**
+
+1. Clone the repo and follow its README to download the weights into `TruFor_train_test/`.
+2. Create a venv with its requirements (PyTorch etc.).
+3. Set `TRUFOR_DIR` to the `TruFor_train_test` folder and `TRUFOR_PYTHON` to that venv's `python`.
+
+`server/trufor_check.py` runs TruFor's own `test.py` and summarises the `.npz` it writes (`score`, `map`, `conf`).
+The tests cover the adapter against a stub that writes the same file format, not the real model, so run one image by
+hand after installing.
+
+### Known limitations
+
+- Social media and messaging apps strip C2PA and EXIF data and recompress images, which weakens every signal.
+- AI-image classifiers lag behind new generators, and heavy recompression can hide or mimic their cues.
+- Metadata can be forged or removed. A missing camera tag is normal for shared images and is not counted against the image.
+- Reverse search shows where an image appears, not when it first appeared (Vision returns no dates).
+
+## Notes
+
+- Without a Gemini key (or when quota is exhausted) the app still runs; checks fall back to the local
+  evidence database and return **UNVERIFIED** rather than guessing.
+- Google Search grounding is used when your Gemini plan allows it; otherwise the server automatically
+  retries without it and notes this in the result's limitations.
+- Forensic scores are statistical indicators, not proof.
+- Published fact-checks (Google Fact Check Tools) need their own `GOOGLE_FACTCHECK_KEY`; a Gemini key is rejected by
+  that API. Without it, results and the "has this source verified the claim?" check say the search did not run,
+  rather than reporting "nothing found".
+- URLs that users submit (articles, image/video links) are fetched through `server/safeFetch.ts`. It refuses
+  localhost, private networks, the cloud metadata address (169.254.169.254) and other internal ranges, re-checks
+  every redirect, and checks the IP actually connected to (so DNS tricks cannot bypass it). Links to files on your
+  own machine or LAN therefore cannot be checked by URL; upload the file instead.

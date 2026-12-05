@@ -1,0 +1,193 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import {
+  findUserByEmail,
+  findUserById,
+  createUser,
+  UserRow,
+  addBookmark,
+  removeBookmark,
+  getBookmarksForUser,
+  canUserAccessVerification,
+} from '../db';
+import {
+  hashPassword,
+  verifyPassword,
+  generateToken,
+  verifyToken,
+  toPublicUser,
+} from '../authService';
+
+export const authRouter = Router();
+
+export interface AuthenticatedRequest extends Request {
+  user?: {
+    userId: string;
+    email: string;
+    role: string;
+  };
+}
+
+// Authentication middleware to extract user if Bearer token present
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+  }
+
+  const token = authHeader.split(' ')[1];
+  const payload = verifyToken(token);
+  if (!payload) {
+    return res.status(401).json({ error: 'Session expired or invalid token.' });
+  }
+
+  req.user = payload;
+  next();
+}
+
+// Optional Auth middleware (doesn't reject if unauthenticated)
+export function optionalAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.split(' ')[1];
+    const payload = verifyToken(token);
+    if (payload) {
+      req.user = payload;
+    }
+  }
+  next();
+}
+
+// POST /api/auth/register
+authRouter.post('/register', async (req: Request, res: Response) => {
+  try {
+    const { name, email, password, role } = req.body;
+
+    if (!name || typeof name !== 'string' || name.trim().length < 2) {
+      return res.status(400).json({ error: 'Full name is required (minimum 2 characters).' });
+    }
+
+    if (!email || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+
+    if (!password || typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    }
+
+    const existing = findUserByEmail(email.trim());
+    if (existing) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+
+    const newUser: UserRow = {
+      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      password_hash: hashPassword(password),
+      role: role || 'Fact-Checking Member',
+      avatar_url: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name.trim())}&backgroundColor=0f766e`,
+      created_at: new Date().toISOString(),
+    };
+
+    createUser(newUser);
+
+    const token = generateToken({
+      userId: newUser.id,
+      email: newUser.email,
+      role: newUser.role,
+    });
+
+    res.status(201).json({
+      message: 'Account registered successfully.',
+      token,
+      user: toPublicUser(newUser),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Registration failed', details: err.message });
+  }
+});
+
+// POST /api/auth/login
+authRouter.post('/login', async (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const user = findUserByEmail(email.trim());
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const isValid = verifyPassword(password, user.password_hash);
+    if (!isValid) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const token = generateToken({
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+    });
+
+    res.json({
+      message: 'Login successful.',
+      token,
+      user: toPublicUser(user),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'Login failed', details: err.message });
+  }
+});
+
+// GET /api/auth/me
+authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Not authenticated' });
+  }
+
+  const user = findUserById(req.user.userId);
+  if (!user) {
+    return res.status(404).json({ error: 'User profile not found.' });
+  }
+
+  res.json({
+    user: toPublicUser(user),
+  });
+});
+
+// POST /api/auth/logout
+authRouter.post('/logout', (req: Request, res: Response) => {
+  res.json({ success: true, message: 'Logged out successfully.' });
+});
+
+// GET /api/auth/bookmarks
+authRouter.get('/bookmarks', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const bookmarks = getBookmarksForUser(req.user!.userId);
+  res.json({ bookmarks });
+});
+
+// POST /api/auth/bookmarks
+authRouter.post('/bookmarks', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const { verificationId, notes } = req.body ?? {};
+  if (typeof verificationId !== 'string' || !verificationId.trim() || verificationId.length > 200) {
+    return res.status(400).json({ error: 'Verification ID required.' });
+  }
+  if (notes !== undefined && notes !== null && (typeof notes !== 'string' || notes.length > 1000)) {
+    return res.status(400).json({ error: 'Notes must be text of at most 1000 characters.' });
+  }
+  // Same 404 for "missing" and "someone else's" so IDs of private records can't be probed
+  if (!canUserAccessVerification(verificationId, req.user!.userId)) {
+    return res.status(404).json({ error: 'Verification not found.' });
+  }
+  addBookmark(req.user!.userId, verificationId, notes || undefined);
+  res.json({ success: true, message: 'Analysis bookmarked successfully.' });
+});
+
+// DELETE /api/auth/bookmarks/:id
+authRouter.delete('/bookmarks/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const success = removeBookmark(req.user!.userId, req.params.id);
+  res.json({ success });
+});

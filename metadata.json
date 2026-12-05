@@ -1,0 +1,6 @@
+{
+  "name": "TruthLens AI",
+  "description": "Advanced Multimodal Fake News & Misinformation Detection Platform with RAG, forensic media analysis, multilingual verification, source intelligence, and social checking.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

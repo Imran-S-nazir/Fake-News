@@ -1,0 +1,157 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+    background-color: #F7F5F0;
+    color: #172238;
+  }
+  h1, h2, h3, .font-serif, .editorial-heading {
+    font-family: 'Newsreader', 'Merriweather', Georgia, Cambria, 'Times New Roman', Times, serif;
+  }
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', monospace;
+  }
+}
+
+/* Custom editorial scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #F0EDE6;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D4CEBE;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B6AE9B;
+}
+
+/* Editorial Card & Panel Utilities */
+.glass-panel, .editorial-card {
+  background: #FFFFFF;
+  border: 1px solid #E5E2DA;
+  box-shadow: 0 1px 3px 0 rgba(23, 34, 56, 0.04), 0 1px 2px -1px rgba(23, 34, 56, 0.04);
+}
+
+.glass-panel-subtle, .editorial-card-subtle {
+  background: #F7F5F0;
+  border: 1px solid #E5E2DA;
+}
+
+/* Pipeline Dark Navy Panel */
+.pipeline-dark-panel {
+  background: radial-gradient(ellipse at top, #1E2B44 0%, #172238 60%, #111A2B 100%);
+  border: 1px solid #283652;
+  box-shadow: 0 12px 36px -8px rgba(15, 23, 42, 0.35), 0 4px 12px -2px rgba(15, 23, 42, 0.2);
+}
+
+/* Subtle Editorial Paper Grain Texture */
+.editorial-paper-pattern {
+  background-color: #F7F5F0;
+  background-image: radial-gradient(#D6D1C4 0.75px, transparent 0.75px);
+  background-size: 24px 24px;
+}
+
+/* Animated Evidence Scan Line */
+@keyframes scanBeam {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.8;
+  }
+  70% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translateX(300%);
+    opacity: 0;
+  }
+}
+
+.animate-scan-beam {
+  animation: scanBeam 4s ease-in-out infinite;
+}
+
+/* Pulse radar effect */
+@keyframes subtlePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.7;
+    transform: scale(1.08);
+  }
+}
+
+.animate-subtle-pulse {
+  animation: subtlePulse 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Dark mode fallback if toggled */
+.dark body {
+  background-color: #0F172A;
+  color: #F7F5F0;
+}
+
+.dark .glass-panel, .dark .editorial-card {
+  background: #1E293B;
+  border-color: #334155;
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.25);
+}
+
+.dark .glass-panel-subtle, .dark .editorial-card-subtle {
+  background: #0F172A;
+  border-color: #334155;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+
+
+/* Indeterminate progress bar: shows work is happening without claiming how far along it is */
+@keyframes indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.animate-indeterminate {
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-indeterminate {
+    animation: none;
+    transform: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
