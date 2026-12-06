@@ -221,6 +221,29 @@ describe('verification uses live web evidence', () => {
     assert.ok(result.limitations.some((l) => /Live web search was unavailable or returned no results/.test(l)));
   });
 
+  test('UNVERIFIED is never shown with high confidence', async () => {
+    process.env.GEMINI_SEARCH_GROUNDING = 'off';
+    setGeminiClientForTesting(fakeGemini({ verdict: 'UNVERIFIED', confidence: 'HIGH', claim: CLAIM, summary: 's' }));
+    const result = await verifyWithRAGAndGemini(CLAIM, 'text');
+    assert.deepEqual([result.verdict, result.confidence], ['UNVERIFIED', 'LOW']);
+  });
+
+  test('a URL whose page cannot be downloaded says so in the limitations', async () => {
+    process.env.GEMINI_SEARCH_GROUNDING = 'off';
+    setGeminiClientForTesting(fakeGemini({ verdict: 'UNVERIFIED', confidence: 'LOW', claim: 'x', summary: 's' }));
+    const result = await verifyWithRAGAndGemini('http://169.254.169.254/latest/meta-data/', 'url');
+    assert.ok(result.limitations.some((l) => /could not be downloaded/.test(l)), JSON.stringify(result.limitations));
+    assert.match(prompts[0], /could not be fetched/);
+  });
+
+  test('an unreadable URL with no supporting source is never given a true/false verdict', async () => {
+    process.env.GEMINI_SEARCH_GROUNDING = 'off';
+    setGeminiClientForTesting(fakeGemini({ verdict: 'LIKELY TRUE', confidence: 'HIGH', claim: 'x', summary: 's' }));
+    const result = await verifyWithRAGAndGemini('http://169.254.169.254/latest/meta-data/', 'url');
+    assert.deepEqual([result.verdict, result.confidence], ['UNVERIFIED', 'LOW']);
+    assert.ok(result.limitations.some((l) => /suggested "LIKELY TRUE", but the page could not be read/.test(l)));
+  });
+
   test('search is skipped entirely when Gemini is not configured', async () => {
     process.env.GOOGLE_FACTCHECK_KEY = 'k';
     stubFetch({ 'https://factchecktools.googleapis.com/': () => json(FACTCHECK_BODY) });

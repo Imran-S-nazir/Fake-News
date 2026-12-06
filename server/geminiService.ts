@@ -496,9 +496,11 @@ export async function verifyWithRAGAndGemini(
   // Build the evidence package for the model (only material retrieved for this check)
   let articleBlock = '';
   let articleTitle: string | undefined;
+  let articleFetchFailed = false;
   if (inputType === 'url' && isHttpUrl(content)) {
     const article = await fetchArticleText(content.trim());
     articleTitle = article?.title;
+    articleFetchFailed = !article;
     articleBlock = article
       ? `\nFETCHED ARTICLE CONTENT (from ${content.trim()}):\nTitle: ${article.title || 'n/a'}\n${article.text}\n`
       : `\nNOTE: The article at this URL could not be fetched; assess the domain and any known reporting about it.\n`;
@@ -592,18 +594,25 @@ ${webUsed
       web.results.filter((r) => cited.has(normalizeUrlForMatch(r.url))).forEach((r) => sourcesList.push(webEvidenceToCitation(r)));
     }
 
-    const verdict: Verdict = parsed.verdict || 'UNVERIFIED';
+    const modelVerdict: Verdict = parsed.verdict || 'UNVERIFIED';
 
     // A factual verdict with no retrieved evidence rests only on the model's memory: never present it as confident
     const verdictNeedsEvidence =
-      !['UNVERIFIED', 'OPINION', 'SATIRE'].includes(verdict) && !(mediaAttached && verdict === 'MANIPULATED MEDIA');
+      !['UNVERIFIED', 'OPINION', 'SATIRE'].includes(modelVerdict) && !(mediaAttached && modelVerdict === 'MANIPULATED MEDIA');
     const unsupported = verdictNeedsEvidence && supporting.length + contradicting.length === 0;
-    const confidence: Confidence = unsupported ? 'LOW' : (parsed.confidence as Confidence) || 'LOW';
+    // A link whose page could not be read and that no retrieved source covers has nothing to judge: the model would only
+    // be rating the address itself. Report it as unverified rather than true/false.
+    const unreadableUrl = articleFetchFailed && unsupported;
+    const verdict: Verdict = unreadableUrl ? 'UNVERIFIED' : modelVerdict;
+    // "Unverified" means no conclusion was reached; showing it with HIGH confidence reads as a confident finding.
+    const confidence: Confidence = unsupported || verdict === 'UNVERIFIED' ? 'LOW' : (parsed.confidence as Confidence) || 'LOW';
     const evidenceLimitations = [
       ...(droppedEvidence > 0
         ? [`${droppedEvidence} evidence item(s) suggested by the AI were removed because their links did not match any page retrieved during this check.`]
         : []),
-      ...(unsupported
+      ...(unreadableUrl
+        ? [`The AI suggested "${modelVerdict}", but the page could not be read and no retrieved source covers it, so the verdict is UNVERIFIED.`]
+        : unsupported
         ? ["No retrieved source backs this verdict; it rests on the AI model's own knowledge, so confidence is set to LOW."]
         : []),
     ];
@@ -645,6 +654,9 @@ ${webUsed
           ? []
           : ['Live web search was unavailable or returned no results for this check; the assessment relies on the model\'s own knowledge.']),
         ...factCheckLimitations(web),
+        ...(articleFetchFailed
+          ? ['The page at this URL could not be downloaded (it may block automated access, need a login, not be an HTML article, or point to a private/internal address), so its content was not read; only the URL itself was assessed.']
+          : []),
       ],
       sources: sourcesList,
       modelVersion: `TruthCheck Engine v2.5 (${ai.model}${ai.grounded ? ', web-grounded' : webUsed ? ', live web search' : ''})`,

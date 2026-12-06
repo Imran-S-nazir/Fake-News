@@ -3,7 +3,7 @@ import { extractClaimsWithAI, verifyWithRAGAndGemini, analyzeMediaForensics, get
 import { CURATED_SOURCES, SUPPORTED_LANGUAGES } from '../../src/data/knowledgeBase';
 import { buildSourceIntelligence } from '../sourceUsage';
 import { loadMedia } from '../mediaUtils';
-import { VerificationResult, BotMessage, SourceClaimVerification, SourceClaimVerificationStatus } from '../../src/types';
+import { VerificationResult, MediaForensicsReport, BotMessage, SourceClaimVerification, SourceClaimVerificationStatus } from '../../src/types';
 import { factCheckConfigured } from '../webSearch';
 import {
   normalizeHostname,
@@ -73,16 +73,39 @@ async function runVerification(
       verifyWithRAGAndGemini(content, type, language, { claimContext, media }),
       analyzeMediaForensics(content, type, media),
     ]);
-    result.media_forensics = forensics;
-    if (
-      (forensics.assessment === 'Potentially Manipulated' || forensics.assessment === 'Synthetic / AI-Generated') &&
-      forensics.confidence !== 'LOW'
-    ) {
-      result.verdict = 'MANIPULATED MEDIA';
-    }
-    return result;
+    return applyMediaVerdict(result, forensics);
   }
   return verifyWithRAGAndGemini(content, type, language, { claimContext });
+}
+
+/**
+ * Attaches the media forensics to a verification. When the media checks find manipulation or AI generation with at
+ * least MEDIUM confidence, the verdict becomes MANIPULATED MEDIA, and the confidence and explanation are rewritten to
+ * match, so the result never shows "Manipulated" next to text saying nothing was checked.
+ */
+export function applyMediaVerdict(result: VerificationResult, forensics: MediaForensicsReport): VerificationResult {
+  result.media_forensics = forensics;
+  const flagged =
+    (forensics.assessment === 'Potentially Manipulated' || forensics.assessment === 'Synthetic / AI-Generated') &&
+    forensics.confidence !== 'LOW';
+  if (!flagged) return result;
+
+  const what = forensics.assessment === 'Synthetic / AI-Generated' ? 'likely AI-generated' : 'likely edited or manipulated';
+  const pipeline = forensics.imagePipeline;
+  const detail = pipeline && pipeline.verdict !== 'inconclusive' ? ` (combined image checks: ${pipeline.verdictLabel}, ${pipeline.confidence}% confidence)` : '';
+  const claimPart =
+    result.analysisPerformed === false
+      ? 'The AI analysis of the accompanying claim did not run (the AI service did not respond), so this verdict is based on the media checks only.'
+      : `Claim analysis: ${result.summary}`;
+
+  result.verdict = 'MANIPULATED MEDIA';
+  result.confidence = forensics.confidence;
+  result.summary = `The media checks found this ${result.inputType === 'video' ? 'video' : 'image'} is ${what}${detail}. ${claimPart}`;
+  result.limitations = [
+    'The verdict was set to MANIPULATED MEDIA by the image/video forensic checks, which are statistical indicators, not proof.',
+    ...(result.limitations || []),
+  ];
+  return result;
 }
 
 // Health check endpoint
@@ -388,7 +411,9 @@ apiRouter.get('/sources/:domain/articles', async (req: Request, res: Response) =
       articles,
       source: 'newsapi_live',
       status: articles.length > 0 ? 'ok' : 'no_results',
-      ...(articles.length === 0 && { message: `NewsAPI returned no recent articles for ${cleanDomain}.` }),
+      ...(articles.length === 0 && {
+        message: `NewsAPI has no recent articles for ${cleanDomain}. NewsAPI does not index every publisher, so this does not mean the source published nothing.`,
+      }),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Failed to fetch articles', error: err.message });
