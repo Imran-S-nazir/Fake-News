@@ -23,7 +23,18 @@ import {
   getRealVerificationResults,
 } from '../db';
 import { optionalAuth, requireAuth, AuthenticatedRequest } from './auth';
-import { guardMedia } from '../mediaGuard';
+import { guardMedia, refundMediaSlotFor } from '../mediaGuard';
+import {
+  withResultCache,
+  cacheKey,
+  cacheTtlMs,
+  normalizeForCache,
+  hashMedia,
+  isCompleteVerification,
+  isCompleteForensics,
+  asReusedVerification,
+  resultCacheStats,
+} from '../resultCache';
 
 export const apiRouter = Router();
 
@@ -65,17 +76,48 @@ async function runVerification(
   content: string,
   type: InputType,
   language: string,
-  claimContext?: string
-): Promise<VerificationResult> {
+  claimContext?: string,
+  opts: { fresh?: boolean } = {}
+): Promise<{ result: VerificationResult; cached: boolean }> {
+  const ctx = (claimContext || '').trim();
+  const ctxKey = normalizeForCache(ctx, 'text');
+
   if (type === 'image' || type === 'video') {
     const media = await loadMedia(content.trim());
-    const [result, forensics] = await Promise.all([
-      verifyWithRAGAndGemini(content, type, language, { claimContext, media }),
-      analyzeMediaForensics(content, type, media),
-    ]);
-    return applyMediaVerdict(result, forensics);
+    const analyse = async () => {
+      const [result, forensics] = await Promise.all([
+        verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined, media }),
+        analyzeMediaForensics(content, type, media),
+      ]);
+      return applyMediaVerdict(result, forensics);
+    };
+    if (!media) return { result: await analyse(), cached: false };
+    // Same file bytes = same media, whatever its name or URL
+    const out = await withResultCache({
+      kind: `verify-${type}`,
+      key: cacheKey(['verify', type, language, ctxKey, hashMedia(media.buffer)]),
+      ttlMs: cacheTtlMs('media'),
+      fresh: opts.fresh,
+      compute: analyse,
+      cacheable: isCompleteVerification,
+    });
+    if (!out.hit) return { result: out.value, cached: false };
+    const reused = asReusedVerification(out.value, out.cachedAt);
+    // The same file may have come from a different URL: show this request's input
+    const display = content.trim().startsWith('data:') ? `[Uploaded ${type}]` : content.trim();
+    reused.inputContent = ctx ? `${display} — ${ctx}` : display;
+    return { result: reused, cached: true };
   }
-  return verifyWithRAGAndGemini(content, type, language, { claimContext });
+
+  const out = await withResultCache({
+    kind: `verify-${type}`,
+    key: cacheKey(['verify', type, language, ctxKey, normalizeForCache(content, type)]),
+    ttlMs: cacheTtlMs('text'),
+    fresh: opts.fresh,
+    compute: () => verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined }),
+    cacheable: isCompleteVerification,
+  });
+  return out.hit ? { result: asReusedVerification(out.value, out.cachedAt), cached: true } : { result: out.value, cached: false };
 }
 
 /**
@@ -117,6 +159,7 @@ apiRouter.get('/health', (req: Request, res: Response) => {
     version: '2.5.0',
     timestamp: new Date().toISOString(),
     geminiConfigured: !!getGeminiAI(),
+    resultCache: resultCacheStats(),
   });
 });
 
@@ -152,7 +195,10 @@ apiRouter.post('/verify', optionalAuth, guardMedia((req) => req.body?.inputType 
       return res.status(400).json({ error: 'Please enter a full URL starting with http:// or https://' });
     }
 
-    const result = await runVerification(content, type, language || 'en', typeof claimContext === 'string' ? claimContext : undefined);
+    const { result, cached } = await runVerification(content, type, language || 'en', typeof claimContext === 'string' ? claimContext : undefined, {
+      fresh: req.body.fresh === true,
+    });
+    if (cached) refundMediaSlotFor(req); // reused result: no paid API was called
     persistResult(result, req.user?.userId);
     res.json(result);
   } catch (err: any) {
@@ -174,7 +220,10 @@ for (const route of aliasRoutes) {
     try {
       const content = req.body[route.field];
       if (!content || typeof content !== 'string') return res.status(400).json({ error: `${route.field} is required` });
-      const result = await runVerification(content, route.type, req.body.language || 'en', req.body.claimContext);
+      const { result, cached } = await runVerification(content, route.type, req.body.language || 'en', req.body.claimContext, {
+        fresh: req.body.fresh === true,
+      });
+      if (cached) refundMediaSlotFor(req);
       persistResult(result, req.user?.userId);
       res.json(result);
     } catch (err: any) {
@@ -188,8 +237,19 @@ apiRouter.post('/media/forensics', guardMedia(), async (req: AuthenticatedReques
   try {
     const { mediaUrl, mediaType } = req.body;
     if (!mediaUrl || typeof mediaUrl !== 'string') return res.status(400).json({ error: 'Media URL or uploaded file is required' });
-    const report = await analyzeMediaForensics(mediaUrl.trim(), mediaType === 'video' ? 'video' : 'image');
-    res.json(report);
+    const type = mediaType === 'video' ? 'video' : 'image';
+    const media = await loadMedia(mediaUrl.trim());
+    if (!media) return res.json(await analyzeMediaForensics(mediaUrl.trim(), type, null));
+    const out = await withResultCache({
+      kind: `forensics-${type}`,
+      key: cacheKey(['forensics', type, hashMedia(media.buffer)]),
+      ttlMs: cacheTtlMs('media'),
+      fresh: req.body.fresh === true,
+      compute: () => analyzeMediaForensics(mediaUrl.trim(), type, media),
+      cacheable: isCompleteForensics,
+    });
+    if (out.hit) refundMediaSlotFor(req);
+    res.json(out.hit ? { ...out.value, cachedFrom: out.cachedAt } : out.value);
   } catch (err: any) {
     res.status(500).json({ error: 'Media forensics failed', details: err.message });
   }
@@ -200,7 +260,7 @@ apiRouter.post('/social/scan', optionalAuth, async (req: AuthenticatedRequest, r
   try {
     const { postText, platform, language } = req.body;
     if (!postText || typeof postText !== 'string') return res.status(400).json({ error: 'Post text is required' });
-    const result = await verifyWithRAGAndGemini(postText, 'social', language || 'en');
+    const { result } = await runVerification(postText, 'social', language || 'en', undefined, { fresh: req.body.fresh === true });
     persistResult(result, req.user?.userId);
     res.json({
       platform: platform || 'Web',
@@ -306,13 +366,16 @@ apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.med
     const { text, mediaType, mediaUrl, language } = req.body;
     if (!text && !mediaUrl) return res.status(400).json({ error: 'Message text or media is required' });
 
-    let result: VerificationResult;
+    const fresh = req.body.fresh === true;
+    let outcome: { result: VerificationResult; cached: boolean };
     if (mediaUrl) {
-      result = await runVerification(mediaUrl, mediaType === 'video' ? 'video' : 'image', language || 'en', text);
+      outcome = await runVerification(mediaUrl, mediaType === 'video' ? 'video' : 'image', language || 'en', text, { fresh });
     } else {
       const isLink = /^https?:\/\/\S+$/i.test(String(text).trim());
-      result = await verifyWithRAGAndGemini(String(text), isLink ? 'url' : 'social', language || 'en');
+      outcome = await runVerification(String(text), isLink ? 'url' : 'social', language || 'en', undefined, { fresh });
     }
+    const result = outcome.result;
+    if (outcome.cached) refundMediaSlotFor(req);
     persistResult(result, req.user?.userId);
 
     const verdictEmoji =

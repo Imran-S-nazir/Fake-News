@@ -187,6 +187,8 @@ export interface ImagePipelineReport {
 }
 
 export interface MediaForensicsReport {
+  /** Set when this report was reused from an identical earlier check of the same file (ISO time). */
+  cachedFrom?: string;
   /** Combined five-signal verdict (images and videos; video signals are adapted, see server/imageSignals/video.ts). */
   imagePipeline?: ImagePipelineReport;
   mediaType: 'image' | 'video';
@@ -248,6 +250,8 @@ export interface VerificationResult {
   safetyDisclaimer: string;
   /** false when the AI could not be reached and nothing was checked; such results are not saved. */
   analysisPerformed?: boolean;
+  /** Set when this result was reused from an identical earlier check (ISO time of that check). */
+  cachedFrom?: string;
   sharesOrViews?: number;
 }
 

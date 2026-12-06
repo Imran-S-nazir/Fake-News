@@ -21,6 +21,7 @@ import {
 import { MediaForensicsReport } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { analyzeMedia, fileToDataUrl } from '../services/apiClient';
+import { CachedNotice } from './CachedNotice';
 
 export const MediaForensicsView: React.FC = () => {
   const [mediaUrl, setMediaUrl] = useState(
@@ -29,6 +30,7 @@ export const MediaForensicsView: React.FC = () => {
   const [mediaType, setMediaType] = useState<'image' | 'video'>('image');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [report, setReport] = useState<MediaForensicsReport | null>(null);
+  const [lastAnalysis, setLastAnalysis] = useState<{ url: string; type: 'image' | 'video' } | null>(null);
   const [viewMode, setViewMode] = useState<'original' | 'ela' | 'noise' | 'trufor'>('original');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [uploadedName, setUploadedName] = useState<string | null>(null);
@@ -54,7 +56,7 @@ export const MediaForensicsView: React.FC = () => {
     },
   ];
 
-  const handleRunAnalysis = async (urlToUse?: string, typeToUse?: 'image' | 'video') => {
+  const handleRunAnalysis = async (urlToUse?: string, typeToUse?: 'image' | 'video', fresh = false) => {
     const targetUrl = (urlToUse || mediaUrl).trim();
     const targetType = typeToUse || mediaType;
     if (!targetUrl) {
@@ -66,8 +68,9 @@ export const MediaForensicsView: React.FC = () => {
     setErrorMessage(null);
     setReport(null);
     try {
-      const data = await analyzeMedia(targetUrl, targetType);
+      const data = await analyzeMedia(targetUrl, targetType, { fresh });
       setReport(data);
+      setLastAnalysis({ url: targetUrl, type: targetType });
     } catch (e: any) {
       setErrorMessage(e.message || 'Forensic analysis failed.');
     } finally {
@@ -402,6 +405,14 @@ export const MediaForensicsView: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {report?.cachedFrom && lastAnalysis && (
+              <CachedNotice
+                cachedFrom={report.cachedFrom}
+                rechecking={isAnalyzing}
+                onRecheck={() => handleRunAnalysis(lastAnalysis.url, lastAnalysis.type, true)}
+              />
+            )}
 
             {/* Combined five-signal image verdict */}
             {report?.imagePipeline && (

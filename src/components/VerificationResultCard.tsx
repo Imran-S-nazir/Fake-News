@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { VerificationResult, Verdict, Confidence, SourceProfile } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
+import { CachedNotice } from './CachedNotice';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
 import { SourceDetailModal } from './SourceDetailModal';
 import { useBookmarks } from '../context/BookmarksContext';
@@ -27,11 +28,14 @@ import { useBookmarks } from '../context/BookmarksContext';
 interface VerificationResultCardProps {
   result: VerificationResult;
   onInspectMedia?: () => void;
+  /** Shown with the "reused result" notice: runs the same check again without the cache. */
+  onRecheck?: () => void;
 }
 
 export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
   result,
   onInspectMedia,
+  onRecheck,
 }) => {
   const [copied, setCopied] = useState(false);
   const [selectedSourceAudit, setSelectedSourceAudit] = useState<SourceProfile | null>(null);
@@ -140,6 +144,12 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
       id={`verification-result-${result.id}`}
       className="bg-white dark:bg-[#1E293B] rounded-2xl overflow-hidden border border-[#E2E5E9] dark:border-slate-800 shadow-sm transition-all font-sans"
     >
+      {result.cachedFrom && (
+        <div className="px-6 pt-4">
+          <CachedNotice cachedFrom={result.cachedFrom} onRecheck={onRecheck} />
+        </div>
+      )}
+
       {/* 1. Header Banner: Verification Result & Confidence Level */}
       <div className="p-6 bg-[#F8F7F3] dark:bg-slate-900 border-b border-[#E2E5E9] dark:border-slate-800 relative">
         <div className="flex flex-wrap items-start justify-between gap-4">

@@ -117,6 +117,23 @@ hand after installing.
 - Metadata can be forged or removed. A missing camera tag is normal for shared images and is not counted against the image.
 - Reverse search shows where an image appears, not when it first appeared (Vision returns no dates).
 
+## Result cache
+
+Identical checks reuse the earlier result (`server/resultCache.ts`, stored in the SQLite table `result_cache`):
+
+- **Identical** means the same kind of check, the same text (ignoring spacing and case; links are compared exactly) or
+  the same image/video bytes, the same language and claim, and the same configuration. Adding or changing an API key
+  or threshold starts fresh.
+- Text, links and social posts are reused for 24 h (`RESULT_CACHE_TTL_HOURS`), images and videos for 7 days
+  (`MEDIA_CACHE_TTL_HOURS`). Set either to `0` to disable.
+- Failed, timed-out or partial results (for example when Gemini's quota is used up) are never stored, so a retry runs again.
+- A reused result is marked in the UI ("Reused result from a check made … ago") with a **Re-check now** button
+  (`fresh: true` in the API request).
+- A reused image/video check does not count against the user's media rate limit.
+- When the analysis logic changes, bump `CACHE_VERSION` in `server/resultCache.ts` so old results are not served.
+- Results are shared between users: someone checking the same content gets the same answer, and can see that it was
+  checked before.
+
 ## Notes
 
 - Without a Gemini key (or when quota is exhausted) the app still runs; checks fall back to the local

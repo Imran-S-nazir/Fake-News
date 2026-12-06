@@ -112,6 +112,26 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
     setErrorMessage(null);
   };
 
+  // The last request, so "Re-check now" repeats exactly that check even if the inputs were edited since
+  const [lastRequest, setLastRequest] = useState<{ input: string; tab: InputTab; language: string; context?: string } | null>(null);
+
+  const runCheck = async (req: { input: string; tab: InputTab; language: string; context?: string }, fresh: boolean) => {
+    setErrorMessage(null);
+    setVerifyingType(req.tab);
+    setIsVerifying(true);
+    setResult(null);
+    setLastRequest(req);
+    try {
+      const verification = await verifyClaim(req.input, req.tab, req.language, req.context, { fresh });
+      setResult(verification);
+      setIsVerifying(false);
+      if (onSaveResult) onSaveResult(verification);
+    } catch (err: any) {
+      setIsVerifying(false);
+      setErrorMessage(err.message || 'Verification process encountered an issue.');
+    }
+  };
+
   const handleVerify = async () => {
     const isMediaTab = activeTab === 'image' || activeTab === 'video';
     const mainInput = isMediaTab && uploadedFile ? uploadedFile.dataUrl : contentInput.trim();
@@ -124,25 +144,10 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
       return;
     }
 
-    setErrorMessage(null);
-    setVerifyingType(activeTab);
-    setIsVerifying(true);
-    setResult(null);
-
-    try {
-      const verification = await verifyClaim(
-        mainInput,
-        activeTab,
-        selectedLanguage,
-        isMediaTab && claimContext.trim() ? claimContext.trim() : undefined
-      );
-      setResult(verification);
-      setIsVerifying(false);
-      if (onSaveResult) onSaveResult(verification);
-    } catch (err: any) {
-      setIsVerifying(false);
-      setErrorMessage(err.message || 'Verification process encountered an issue.');
-    }
+    await runCheck(
+      { input: mainInput, tab: activeTab, language: selectedLanguage, context: isMediaTab && claimContext.trim() ? claimContext.trim() : undefined },
+      false
+    );
   };
 
   const handleSelectSample = (sample: typeof SAMPLE_CLAIMS_LIBRARY[0]) => {
@@ -514,7 +519,11 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
             </button>
           </div>
 
-          <VerificationResultCard result={result} onInspectMedia={onInspectMediaTab} />
+          <VerificationResultCard
+            result={result}
+            onInspectMedia={onInspectMediaTab}
+            onRecheck={lastRequest ? () => runCheck(lastRequest, true) : undefined}
+          />
         </div>
       )}
     </div>

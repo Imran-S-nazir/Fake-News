@@ -60,6 +60,27 @@ export function takeMediaSlot(userId: string, now = Date.now()): { retryAfterSec
   return null;
 }
 
+/**
+ * Gives back a slot taken by takeMediaSlot (used when the result came from the result cache, so no paid API was
+ * called). Removes exactly the recorded timestamp, once.
+ */
+export function refundMediaSlot(userId: string, at: number) {
+  const mine = userHits.get(userId);
+  const i = mine ? mine.lastIndexOf(at) : -1;
+  if (mine && i !== -1) mine.splice(i, 1);
+  const g = globalHits.lastIndexOf(at);
+  if (g !== -1) globalHits.splice(g, 1);
+}
+
+/** Refunds the media slot this request took, if any. */
+export function refundMediaSlotFor(req: AuthenticatedRequest) {
+  const slot = (req as any).mediaSlot as { userId: string; at: number } | undefined;
+  if (slot) {
+    refundMediaSlot(slot.userId, slot.at);
+    (req as any).mediaSlot = undefined;
+  }
+}
+
 function windowLabel(ms: number): string {
   if (ms === 3_600_000) return 'hour';
   if (ms % 3_600_000 === 0) return `${ms / 3_600_000} hours`;
@@ -78,8 +99,12 @@ export function guardMedia(isMedia: (req: AuthenticatedRequest) => boolean = () 
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!isMedia(req)) return next();
     requireAuth(req, res, () => {
-      const limited = takeMediaSlot(req.user!.userId);
-      if (!limited) return next();
+      const at = Date.now();
+      const limited = takeMediaSlot(req.user!.userId, at);
+      if (!limited) {
+        (req as any).mediaSlot = { userId: req.user!.userId, at };
+        return next();
+      }
       res.set('Retry-After', String(limited.retryAfterSec));
       res.status(429).json({
         error:

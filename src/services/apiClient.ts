@@ -233,9 +233,11 @@ export async function verifyClaim(
   content: string,
   inputType: 'text' | 'url' | 'image' | 'video' | 'social',
   language: string = 'en',
-  claimContext?: string
+  claimContext?: string,
+  opts: { fresh?: boolean } = {}
 ): Promise<VerificationResult> {
-  const res = await postAnalysis('/api/verify', { content, inputType, language, claimContext });
+  // fresh: skip the server's result cache and run a new check
+  const res = await postAnalysis('/api/verify', { content, inputType, language, claimContext, ...(opts.fresh ? { fresh: true } : {}) });
   if (!res.ok) throw await readError(res, 'Verification request failed');
   return await res.json();
 }
@@ -250,8 +252,8 @@ export async function scanSocialPost(
   return await res.json();
 }
 
-export async function analyzeMedia(mediaUrl: string, mediaType: 'image' | 'video'): Promise<MediaForensicsReport> {
-  const res = await postAnalysis('/api/media/forensics', { mediaUrl, mediaType });
+export async function analyzeMedia(mediaUrl: string, mediaType: 'image' | 'video', opts: { fresh?: boolean } = {}): Promise<MediaForensicsReport> {
+  const res = await postAnalysis('/api/media/forensics', { mediaUrl, mediaType, ...(opts.fresh ? { fresh: true } : {}) });
   if (!res.ok) throw await readError(res, 'Media forensics request failed');
   return await res.json();
 }
