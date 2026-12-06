@@ -5,8 +5,9 @@ Usage:
     python c2pa_check.py <path>
 
 Prints one JSON object. Requires `c2pa-python` (pip install c2pa-python).
-Set C2PA_TRUST_ANCHORS to a PEM bundle (e.g. the C2PA conformance trust list) to get
-"Trusted" instead of "Valid" for signers on that list.
+Signers on a trust list are reported as "Trusted" instead of "Valid". By default the bundled
+c2pa_trust_anchors.pem is used (C2PA conformance trust list + Content Authenticity Initiative interim list).
+Set C2PA_TRUST_ANCHORS to another PEM bundle to replace it, or to "off" to disable trust checking.
 """
 import json
 import os
@@ -60,7 +61,14 @@ def main():
     path = sys.argv[1]
     context = None
     anchors_path = os.environ.get("C2PA_TRUST_ANCHORS", "").strip()
+    if not anchors_path:
+        anchors_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "c2pa_trust_anchors.pem")
+    elif anchors_path.lower() in ("off", "none", "false", "0"):
+        anchors_path = ""
     trust_configured = False
+    if anchors_path and not os.path.isfile(anchors_path):
+        print(f"C2PA trust anchors not found: {anchors_path}", file=sys.stderr)
+        anchors_path = ""
     if anchors_path:
         try:
             with open(anchors_path, "r", encoding="utf-8") as f:

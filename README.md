@@ -50,7 +50,7 @@ at 95% (`IMAGE_MAX_CONFIDENCE`), and each signal's result is shown to the user.
 
 | Signal | What it checks | Needs |
 |---|---|---|
-| Content Credentials (C2PA) | Signed provenance manifest: AI-generated declaration, tampering after signing, trusted camera capture | `pip install c2pa-python` (in `requirements.txt`); optional `C2PA_TRUST_ANCHORS` |
+| Content Credentials (C2PA) | Signed provenance manifest: AI-generated declaration, tampering after signing, trusted camera capture | `pip install c2pa-python` (in `requirements.txt`); trust list bundled (`server/c2pa_trust_anchors.pem`) |
 | AI-image classifier | Probability the image is AI-generated | `SIGHTENGINE_API_USER` + `SIGHTENGINE_API_SECRET`, or `HIVE_API_KEY` |
 | Metadata consistency | AI-generator tags (IPTC DigitalSourceType, Stable Diffusion / ComfyUI PNG text), retouching apps, editing software, resize/date mismatches, AI-typical sizes | nothing |
 | Manipulation (TruFor) | Splicing / copy-move / inpainting detection and a localization heatmap | TruFor install (below) |
@@ -72,6 +72,13 @@ returns `429` with `Retry-After`. Text checks are unchanged. Counters are in mem
 per process (move them to Redis if you run several instances).
 
 **Privacy:** when their keys are set, images are sent to Sightengine/Hive and Google Cloud Vision. Gemini already receives them.
+
+### C2PA trust list
+
+`server/c2pa_trust_anchors.pem` combines the official [C2PA conformance trust list](https://github.com/c2pa-org/conformance-public/tree/main/trust-list)
+and the Content Authenticity Initiative's interim list (as used by verify.contentauthenticity.org): 60 signing roots,
+public certificates only. Signers on it are shown as trusted; others as "valid, signer not trusted". The lists change,
+so refresh the file now and then (download both, concatenate). Override with `C2PA_TRUST_ANCHORS`, or set it to `off`.
 
 ### Installing TruFor (optional)
 

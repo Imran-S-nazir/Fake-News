@@ -321,6 +321,16 @@ describe('C2PA / Content Credentials', () => {
     assert.deepEqual([plain.status, plain.details!.present], ['ran', false]);
   });
 
+  c2paTest('the bundled trust list is used by default, and a self-signed test certificate is not on it', async () => {
+    delete process.env.C2PA_TRUST_ANCHORS;
+    const byDefault = await run('camera.jpg');
+    assert.equal(byDefault.details!.trustConfigured, true);
+    assert.deepEqual([byDefault.finding, byDefault.details!.validationState], ['neutral', 'Valid']);
+    process.env.C2PA_TRUST_ANCHORS = 'off';
+    assert.equal((await run('camera.jpg')).details!.trustConfigured, false);
+    delete process.env.C2PA_TRUST_ANCHORS;
+  });
+
   c2paTest('trust list turns a camera-capture manifest into a "supports real" signal', async () => {
     assert.equal((await run('camera.jpg')).finding, 'neutral');
     process.env.C2PA_TRUST_ANCHORS = path.join(FIXTURES, 'ca.pem');
