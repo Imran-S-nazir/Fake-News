@@ -187,7 +187,7 @@ export interface ImagePipelineReport {
 }
 
 export interface MediaForensicsReport {
-  /** Combined five-signal image verdict (images only). */
+  /** Combined five-signal verdict (images and videos; video signals are adapted, see server/imageSignals/video.ts). */
   imagePipeline?: ImagePipelineReport;
   mediaType: 'image' | 'video';
   assessment: 'Likely Authentic' | 'Potentially Manipulated' | 'Synthetic / Digital Render' | 'Synthetic / AI-Generated' | 'Misleading Context' | 'Inconclusive';
@@ -200,8 +200,8 @@ export interface MediaForensicsReport {
     resolution?: string;
     gpsCoordinates?: string;
     compressionSignature?: string;
-    /** 'Not checked' for videos and non-JPEG images (EXIF is only read from JPEG). */
-    metadataIntegrity: 'Intact' | 'No EXIF found' | 'Modified' | 'Not checked';
+    /** Images: EXIF state ('Not checked' for non-JPEG). Videos: container metadata state. */
+    metadataIntegrity: 'Intact' | 'No EXIF found' | 'Modified' | 'Not checked' | 'Camera metadata' | 'No camera metadata' | 'Re-encoded';
   };
   elaScore?: number; // 0 - 100 Error Level Analysis anomaly
   elaHeatmapDataUrl?: string;

@@ -22,7 +22,13 @@ const pct = (n: number) => `${Math.round(n * 100)}%`;
  *  4. otherwise inconclusive.
  * Reverse image search never changes the verdict; it only adds context.
  */
-export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineConfig): { verdict: ImageVerdict; confidence: number; reasons: string[] } {
+export function combineSignals(
+  signals: ImageSignalResult[],
+  cfg: ImagePipelineConfig,
+  kind: 'image' | 'video' = 'image'
+): { verdict: ImageVerdict; confidence: number; reasons: string[] } {
+  const noun = kind;
+  const classifierName = kind === 'video' ? 'AI classifier (sampled video frames)' : 'AI-image classifier';
   const get = (id: ImageSignalId) => signals.find((s) => s.id === id && s.status === 'ran');
   const c2pa = get('c2pa');
   const ai = get('ai_classifier');
@@ -44,6 +50,10 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
   const c2paBroken = c2pa?.finding === 'suspicious';
   const metaSuspicious = meta?.finding === 'suspicious';
   const trustedCapture = c2pa?.finding === 'supports_real' && c2pa.strength === 'strong';
+  // Valid credentials from a trusted signer, not declaring AI and not broken: supporting context, not proof of capture
+  // (trusted signers such as editing tools can also sign edited or generated content).
+  const trustedSigned = !trustedCapture && c2pa?.finding === 'neutral' && !!c2pa.details?.trusted;
+  const signerName = [c2pa?.details?.signer?.commonName, c2pa?.details?.signer?.issuer].filter(Boolean).join(' / ');
 
   // Coverage cap: fewer independent checks → less certainty. Reverse search is context, so it does not count.
   const coverage = [c2pa, dedicated !== undefined ? ai : undefined, meta, manip].filter(Boolean).length;
@@ -67,7 +77,7 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
     }
     if (classifierFake) {
       bases.push(dedicated! * 100);
-      reasons.push(`The AI-image classifier scores it ${pct(dedicated!)} likely AI-generated (threshold ${pct(cfg.aiFake)}).`);
+      reasons.push(`The ${classifierName} scores it ${pct(dedicated!)} likely AI-generated (threshold ${pct(cfg.aiFake)}).`);
     }
     confidence = Math.max(...bases) + 5 * (bases.length - 1);
     if (classifierSuspicious) confidence += 3;
@@ -80,7 +90,7 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
     const bases: number[] = [];
     if (classifierSuspicious) {
       bases.push(50 + ((dedicated! - cfg.aiSuspicious) / Math.max(cfg.aiFake - cfg.aiSuspicious, 0.01)) * 30);
-      reasons.push(`The AI-image classifier score (${pct(dedicated!)}) is in the uncertain range (${pct(cfg.aiSuspicious)}–${pct(cfg.aiFake)}).`);
+      reasons.push(`The ${classifierName} score (${pct(dedicated!)}) is in the uncertain range (${pct(cfg.aiSuspicious)}–${pct(cfg.aiFake)}).`);
     }
     if (manipulated) {
       bases.push(manip!.strength === 'strong' ? 75 : 60);
@@ -88,7 +98,7 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
     }
     if (c2paBroken) {
       bases.push(65);
-      reasons.push('The image was changed after its Content Credentials were signed.');
+      reasons.push(`The ${noun} was changed after its Content Credentials were signed.`);
     }
     if (metaSuspicious) {
       bases.push(55);
@@ -110,16 +120,24 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
     if (classifierReal) {
       // The classifier only rules out AI generation; without TruFor, edits to a real photo are unchecked
       bases.push(Math.min((1 - dedicated!) * 100, manip ? 90 : 75));
-      reasons.push(`The AI-image classifier scores it ${pct(dedicated!)} likely AI-generated (below ${pct(cfg.aiSuspicious)}).`);
+      reasons.push(`The ${classifierName} scores it ${pct(dedicated!)} likely AI-generated (below ${pct(cfg.aiSuspicious)}).`);
     }
     confidence = Math.max(...bases) + 5 * (bases.length - 1);
     if (manip) {
       confidence += 5;
       reasons.push('No localized manipulation detected.');
     } else {
-      reasons.push('Manipulation detection did not run, so edits to a real photo were not checked.');
+      reasons.push(
+        kind === 'video'
+          ? 'No manipulation model runs on video, so edits or splices in a real video were not checked.'
+          : 'Manipulation detection did not run, so edits to a real photo were not checked.'
+      );
     }
     if (meta?.finding === 'supports_real') confidence += 3;
+    if (trustedSigned) {
+      confidence += 5;
+      reasons.push(`Trusted Content Credentials (${signerName || 'trusted signer'}) are intact: no changes since signing.`);
+    }
   } else {
     verdict = 'inconclusive';
     confidence = 0;
@@ -130,8 +148,11 @@ export function combineSignals(signals: ImageSignalResult[], cfg: ImagePipelineC
     );
   }
 
+  if (trustedSigned && verdict !== 'likely_real') {
+    reasons.push(`Context: the ${noun} carries intact Content Credentials from a trusted signer (${signerName || 'unknown'}).`);
+  }
   if (rev?.details?.pages?.length) {
-    reasons.push(`Context: this image appears on ${rev.details.pages.length} other web page(s). Check whether it is being reused out of context.`);
+    reasons.push(`Context: this ${kind === 'video' ? 'video frame' : 'image'} appears on ${rev.details.pages.length} other web page(s). Check whether it is being reused out of context.`);
   }
 
   return { verdict, confidence: verdict === 'inconclusive' ? 0 : clamp(confidence), reasons };

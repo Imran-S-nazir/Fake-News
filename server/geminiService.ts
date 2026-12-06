@@ -12,7 +12,8 @@ import {
 import { LoadedMedia, loadMedia, readJpegExif, isHttpUrl } from './mediaUtils';
 import { safeFetch } from './safeFetch';
 import { runForensicWorker } from './forensicWorker';
-import { collectImageSignals, buildImagePipelineReport } from './imageSignals';
+import { collectImageSignals, buildImagePipelineReport, collectVideoSignals, buildVideoPipelineReport, keyFramesFromWorker } from './imageSignals';
+import { imagePipelineConfig } from './imageSignals/config';
 import { searchWebEvidence, factCheckConfigured, PROVIDER_LABELS, WebEvidence, WebSearchOutcome } from './webSearch';
 
 let aiInstance: GoogleGenAI | null = null;
@@ -53,6 +54,7 @@ let searchDisabledUntil = 0;
 const unavailableModels = new Set<string>();
 
 const MAX_INLINE_MEDIA_BYTES = 15 * 1024 * 1024;
+const MAX_INLINE_VIDEO_BYTES = 8 * 1024 * 1024;
 
 function parseJsonLoose(text: string | undefined): any {
   if (!text) return null;
@@ -730,6 +732,23 @@ const MEDIA_VISION_SCHEMA = {
   required: ['assessment', 'confidence', 'aiGeneratedProbability', 'indicators', 'contextNote'],
 };
 
+/** The Media page's metadata box for a video, filled from the container-metadata signal. */
+function videoExif(resolution: string | undefined, meta: any): NonNullable<MediaForensicsReport['exifData']> {
+  const d = meta?.status === 'ran' ? meta.details || {} : null;
+  if (!d) return { resolution, metadataIntegrity: 'Not checked' };
+  const reencoded = (d.flags || []).some((f: any) => f.code === 'reencoded');
+  return {
+    cameraMake: d.cameraMake,
+    cameraModel: d.cameraModel,
+    softwareUsed: [d.software, d.encoder].filter(Boolean).join(' / ') || undefined,
+    originalDate: d.creationTime,
+    gpsCoordinates: d.location,
+    resolution,
+    compressionSignature: d.container,
+    metadataIntegrity: d.cameraMake || d.cameraModel ? 'Camera metadata' : reencoded ? 'Re-encoded' : 'No camera metadata',
+  };
+}
+
 export async function analyzeMediaForensics(
   mediaSource: string,
   mediaType: 'image' | 'video',
@@ -752,33 +771,50 @@ export async function analyzeMediaForensics(
     };
   }
 
-  // Run pixel-level worker and the vision model in parallel
+  // Video: the worker runs first, because its key frames feed the AI classifier, reverse search and (for large files) Gemini
+  const videoWorker = isVideo ? await runForensicWorker(media, 'video', { keyFrames: Math.max(imagePipelineConfig().videoAiFrames, 1) }) : null;
+  const keyFrames = isVideo ? keyFramesFromWorker(videoWorker) : [];
+
+  // Gemini sees the whole file when it is small enough, otherwise (video only) the sampled key frames
+  const forensicPrompt = `You are a digital media forensics analyst. Examine this ${mediaType} for signs of AI generation, compositing, retouching, deepfake artifacts (faces, hands, text, lighting, shadows, reflections, edges, temporal glitches) or use out of original context. Be calibrated: ordinary photos, videos and stock footage are usually authentic. Report concrete observations only.`;
+  // Large inline videos are slow for Gemini to process and often hit the time limit; above 8 MB it gets the key frames instead
+  const inlineLimit = isVideo && keyFrames.length ? MAX_INLINE_VIDEO_BYTES : MAX_INLINE_MEDIA_BYTES;
+  const inlineOk = media.buffer.length <= inlineLimit && /^(image|video)\//.test(media.mimeType);
+  const visionParts: any[] | null = inlineOk
+    ? [{ inlineData: { mimeType: media.mimeType, data: media.buffer.toString('base64') } }, { text: forensicPrompt }]
+    : isVideo && keyFrames.length
+    ? [
+        ...keyFrames.map((f) => ({ inlineData: { mimeType: 'image/jpeg', data: f.buffer.toString('base64') } })),
+        {
+          text: `${forensicPrompt}
+The video file is too large to send whole, so these are ${keyFrames.length} frames sampled from it at ${keyFrames
+            .map((f) => f.timestamp)
+            .join(', ')}. Judge only what these frames show and say that motion and audio could not be examined.`,
+        },
+      ]
+    : null;
   const visionOutcome = { timedOut: false };
-  const visionPromise =
-    media.buffer.length <= MAX_INLINE_MEDIA_BYTES && /^(image|video)\//.test(media.mimeType)
-      ? generateJson({
-          outcome: visionOutcome,
-          parts: [
-            { inlineData: { mimeType: media.mimeType, data: media.buffer.toString('base64') } },
-            {
-              text: `You are a digital media forensics analyst. Examine this ${mediaType} for signs of AI generation, compositing, retouching, deepfake artifacts (faces, hands, text, lighting, shadows, reflections, edges, temporal glitches) or use out of original context. Be calibrated: ordinary photos and stock photography are usually authentic. Report concrete observations only.`,
-            },
-          ],
-          schema: MEDIA_VISION_SCHEMA,
-        })
-      : Promise.resolve(null);
+  const visionPromise = visionParts ? generateJson({ outcome: visionOutcome, parts: visionParts, schema: MEDIA_VISION_SCHEMA }) : Promise.resolve(null);
 
   const exif = !isVideo && media.mimeType === 'image/jpeg' ? readJpegExif(media.buffer) : { hasExif: false };
   // Five-signal image pipeline (C2PA, AI classifier, metadata, TruFor, reverse search) runs alongside the other checks
-  const pipelinePromise =
-    !isVideo && media.mimeType.startsWith('image/')
-      ? collectImageSignals(media, { sourceUrl: isHttpUrl(mediaSource) ? mediaSource.trim() : undefined, exif }).catch((err) => {
-          console.warn('[ImagePipeline] failed:', err?.message || err);
-          return null;
-        })
-      : Promise.resolve(null);
+  const sourceUrl = isHttpUrl(mediaSource) ? mediaSource.trim() : undefined;
+  const pipelinePromise = (
+    isVideo
+      ? collectVideoSignals(media, keyFrames, { sourceUrl })
+      : media.mimeType.startsWith('image/')
+      ? collectImageSignals(media, { sourceUrl, exif })
+      : Promise.resolve(null)
+  ).catch((err) => {
+    console.warn('[MediaPipeline] failed:', err?.message || err);
+    return null;
+  });
 
-  const [worker, vision, collected] = await Promise.all([runForensicWorker(media, mediaType), visionPromise, pipelinePromise]);
+  const [worker, vision, collected] = await Promise.all([
+    isVideo ? Promise.resolve(videoWorker) : runForensicWorker(media, mediaType),
+    visionPromise,
+    pipelinePromise,
+  ]);
   if (worker) engines.push('OpenCV / PyWavelets pixel analysis');
   if (vision) engines.push(`Gemini vision (${vision.model})`);
   const edited = !!exif.softwareUsed && EDITING_SOFTWARE.test(exif.softwareUsed);
@@ -804,7 +840,7 @@ export async function analyzeMediaForensics(
   if (isVideo) heuristic += Math.min(frameAnomalies * 15, 45);
 
   const aiProb = vision ? Math.max(0, Math.min(100, Math.round(Number(vision.data.aiGeneratedProbability) || 0))) : undefined;
-  const imagePipeline = collected ? buildImagePipelineReport(collected, aiProb) : undefined;
+  const imagePipeline = collected ? (isVideo ? buildVideoPipelineReport(collected, aiProb) : buildImagePipelineReport(collected, aiProb)) : undefined;
 
   let assessment: MediaForensicsReport['assessment'];
   let confidence: Confidence;
@@ -830,7 +866,7 @@ export async function analyzeMediaForensics(
     confidence = 'LOW';
   }
 
-  // For images the combined five-signal verdict decides the assessment; Gemini and the pixel heuristics are supporting observations
+  // The combined five-signal verdict (images and videos) decides the assessment; Gemini and the pixel heuristics are supporting observations
   if (imagePipeline) {
     const c = imagePipeline.confidence;
     switch (imagePipeline.verdict) {
@@ -882,8 +918,19 @@ export async function analyzeMediaForensics(
         ? 'AI visual inspection timed out, so only pixel-level and metadata checks were used.'
         : 'AI visual inspection was unavailable (check GEMINI_API_KEY / quota, or file is larger than 15 MB).'
     );
+  if (vision && isVideo && !inlineOk) {
+    limitations.push(`The video is larger than 8 MB, so the AI visual inspection saw ${keyFrames.length} sampled frames, not the full clip (no motion or audio).`);
+  }
   if (!isVideo && media.mimeType !== 'image/jpeg') limitations.push('ELA is most meaningful for JPEG images; PNG/WEBP results are less reliable. EXIF metadata is only read from JPEG files.');
-  if (isVideo) limitations.push('Video metadata is not read.');
+  if (isVideo) {
+    const checked = imagePipeline?.signals.find((s) => s.id === 'ai_classifier' && s.status === 'ran')?.details?.framesChecked;
+    limitations.push(
+      checked
+        ? `The AI classifier checked ${checked} sampled frame(s). A short AI-generated or face-swapped segment between them can be missed.`
+        : 'No video frames were checked by a dedicated AI classifier.'
+    );
+    limitations.push('Audio is not analysed, so cloned or synthetic voices are not detected.');
+  }
   if (worker && !isVideo) {
     limitations.push(
       'Noise and ELA analysis run on a copy scaled to at most 1024 px. The noise check measures noise strength only; it does not identify the camera (no PRNU fingerprint matching).'
@@ -903,7 +950,7 @@ export async function analyzeMediaForensics(
     assessment,
     confidence,
     exifData: isVideo
-      ? { resolution: worker?.resolution, metadataIntegrity: 'Not checked' }
+      ? videoExif(worker?.resolution, imagePipeline?.signals.find((s) => s.id === 'metadata'))
       : {
           cameraMake: exif.cameraMake,
           cameraModel: exif.cameraModel,

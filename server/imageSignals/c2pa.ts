@@ -53,8 +53,8 @@ export function interpretC2pa(data: any): ImageSignalResult {
       finding: 'ai_generated',
       strength: invalid ? 'moderate' : 'strong',
       engine: ENGINE,
-      summary: `Content Credentials declare this image as AI-generated (${ai.map((t) => t.split('/').pop()).join(', ')}), signed by ${signer}${
-        invalid ? '. The image was changed after signing.' : '.'
+      summary: `Content Credentials declare this file as AI-generated (${ai.map((t) => t.split('/').pop()).join(', ')}), signed by ${signer}${
+        invalid ? '. The file was changed after signing.' : '.'
       }`,
       details: { ...details, trusted },
     });
@@ -65,7 +65,7 @@ export function interpretC2pa(data: any): ImageSignalResult {
       finding: 'suspicious',
       strength: 'moderate',
       engine: ENGINE,
-      summary: `Content Credentials are present but do not match the image (${(data.failures || []).join(', ') || 'validation failed'}): it was changed after it was signed.`,
+      summary: `Content Credentials are present but do not match the file (${(data.failures || []).join(', ') || 'validation failed'}): it was changed after it was signed.`,
       details,
     });
   }

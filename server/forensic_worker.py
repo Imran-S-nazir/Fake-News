@@ -126,7 +126,43 @@ def analyze_image(data: bytes) -> dict:
     return result
 
 
-def analyze_video(path: str) -> dict:
+def extract_key_frames(cap, total: int, fps: float, count: int) -> list:
+    """Grabs `count` representative frames for the AI classifier and Gemini, spread across the clip.
+
+    Positions avoid the very start and end (titles, fades). A near-black frame is skipped in favour of the next
+    readable one a little later. Frames are scaled to at most MAX_DIM and saved as high-quality JPEG, because
+    heavy recompression weakens AI-image detectors.
+    """
+    if count <= 0 or total <= 0:
+        return []
+    positions = [0.5] if count == 1 else list(np.linspace(0.15, 0.85, count))
+    out = []
+    used = set()
+    for pos in positions:
+        start = int(pos * (total - 1))
+        step = max(1, int(fps // 2))
+        for attempt in range(6):
+            idx = min(total - 1, start + attempt * step)
+            if idx in used:
+                continue
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            if float(frame.mean()) < 12 and attempt < 5:
+                continue
+            used.add(idx)
+            secs = idx / fps
+            out.append({
+                "frameIndex": idx,
+                "timestamp": f"{int(secs // 60):02d}:{secs % 60:05.2f}",
+                "dataUrl": to_data_url(downscale(frame), quality=92),
+            })
+            break
+    return out
+
+
+def analyze_video(path: str, key_frames: int = 0) -> dict:
     cap = cv2.VideoCapture(path)
     if not cap.isOpened():
         return {"error": "Could not open video stream."}
@@ -151,6 +187,7 @@ def analyze_video(path: str) -> dict:
         motion = float(np.mean(cv2.absdiff(gray, prev))) if prev is not None and prev.shape == gray.shape else 0.0
         prev = gray
         frames.append({"frameIndex": idx, "variance": var, "motion": motion})
+    keys = extract_key_frames(cap, total, fps, key_frames)
     cap.release()
 
     if not frames:
@@ -181,7 +218,10 @@ def analyze_video(path: str) -> dict:
         "frameAnalysis": out,
         "resolution": f"{w} x {h} px",
         "durationSeconds": round(total / fps, 2),
+        "fps": round(float(fps), 2),
+        "frameCount": total,
         "meanNoiseVariance": round(float(variances.mean()), 2),
+        "keyFrames": keys,
     }
 
 
@@ -194,7 +234,8 @@ def main():
     mode = sys.argv[2] if len(sys.argv) > 2 else 'image'
     try:
         if mode == 'video':
-            result = analyze_video(source)
+            key_frames = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3].isdigit() else 0
+            result = analyze_video(source, min(key_frames, 8))
         else:
             result = analyze_image(load_bytes(source))
     except Exception as e:  # noqa: BLE001 - report any failure as JSON to the Node caller

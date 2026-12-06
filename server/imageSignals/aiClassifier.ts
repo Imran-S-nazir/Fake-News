@@ -65,6 +65,58 @@ export function classifierSignal(
   });
 }
 
+export interface FrameScore {
+  /** Probability the frame is AI-generated (0–1). */
+  ai: number;
+  /** Probability a face in the frame is a deepfake / face swap (0–1); only when requested and supported. */
+  deepfake?: number;
+  likelySource?: string;
+}
+
+/**
+ * Scores one image with the configured provider and returns the raw probabilities (used for video frames).
+ * Throws on any provider error. `deepfake` is only available from Sightengine.
+ */
+export async function scoreImage(
+  buffer: Buffer,
+  mimeType: string,
+  abort: AbortSignal,
+  opts: { deepfake?: boolean } = {}
+): Promise<{ provider: Provider; engine: string; score: FrameScore }> {
+  const provider = pickProvider();
+  if (!provider) throw new Error('No AI-image classifier configured');
+  const form = new FormData();
+  form.append('media', imageBlob(buffer, mimeType), `image.${extensionFor(mimeType)}`);
+
+  if (provider === 'sightengine') {
+    form.append('models', opts.deepfake ? 'genai,deepfake' : 'genai');
+    form.append('api_user', process.env.SIGHTENGINE_API_USER!.trim());
+    form.append('api_secret', process.env.SIGHTENGINE_API_SECRET!.trim());
+    const res = await fetch('https://api.sightengine.com/1.0/check.json', { method: 'POST', body: form, signal: abort });
+    const json = await res.json().catch(() => null);
+    if (!json) throw new Error(`Sightengine HTTP ${res.status}`);
+    const ai = parseSightengine(json);
+    const df = Number(json?.type?.deepfake);
+    return {
+      provider,
+      engine: opts.deepfake ? 'Sightengine (genai + deepfake models)' : 'Sightengine (genai model)',
+      score: { ai, ...(opts.deepfake && Number.isFinite(df) ? { deepfake: df } : {}) },
+    };
+  }
+
+  const url = process.env.HIVE_API_URL?.trim() || 'https://api.thehive.ai/api/v2/task/sync';
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Token ${process.env.HIVE_API_KEY!.trim()}`, Accept: 'application/json' },
+    body: form,
+    signal: abort,
+  });
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`Hive HTTP ${res.status}${json?.message ? `: ${json.message}` : ''}`);
+  const { score, likelySource } = parseHive(json);
+  return { provider, engine: 'Hive (AI-generated image detection)', score: { ai: score, ...(likelySource ? { likelySource } : {}) } };
+}
+
 export async function classifyAiGenerated(
   buffer: Buffer,
   mimeType: string,

@@ -92,7 +92,8 @@ export function applyMediaVerdict(result: VerificationResult, forensics: MediaFo
 
   const what = forensics.assessment === 'Synthetic / AI-Generated' ? 'likely AI-generated' : 'likely edited or manipulated';
   const pipeline = forensics.imagePipeline;
-  const detail = pipeline && pipeline.verdict !== 'inconclusive' ? ` (combined image checks: ${pipeline.verdictLabel}, ${pipeline.confidence}% confidence)` : '';
+  const kind = result.inputType === 'video' || forensics.mediaType === 'video' ? 'video' : 'image';
+  const detail = pipeline && pipeline.verdict !== 'inconclusive' ? ` (combined ${kind} checks: ${pipeline.verdictLabel}, ${pipeline.confidence}% confidence)` : '';
   const claimPart =
     result.analysisPerformed === false
       ? 'The AI analysis of the accompanying claim did not run (the AI service did not respond), so this verdict is based on the media checks only.'
@@ -100,7 +101,7 @@ export function applyMediaVerdict(result: VerificationResult, forensics: MediaFo
 
   result.verdict = 'MANIPULATED MEDIA';
   result.confidence = forensics.confidence;
-  result.summary = `The media checks found this ${result.inputType === 'video' ? 'video' : 'image'} is ${what}${detail}. ${claimPart}`;
+  result.summary = `The media checks found this ${kind} is ${what}${detail}. ${claimPart}`;
   result.limitations = [
     'The verdict was set to MANIPULATED MEDIA by the image/video forensic checks, which are statistical indicators, not proof.',
     ...(result.limitations || []),

@@ -18,8 +18,9 @@ async function startServer(initialPort: number = Number(process.env.PORT) || 300
   const httpServer = http.createServer(app);
 
   // JSON and URL-encoded body parsers
-  app.use(express.json({ limit: '20mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+  // Uploads arrive as base64 data URLs (4/3 of the file size): 36 MB fits the 25 MB media limit plus the JSON around it
+  app.use(express.json({ limit: '36mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '36mb' }));
 
   // Request logger
   app.use((req, res, next) => {

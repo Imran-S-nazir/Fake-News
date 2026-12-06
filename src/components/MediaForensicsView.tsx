@@ -473,7 +473,7 @@ export const MediaForensicsView: React.FC = () => {
             <div className="space-y-2">
               <h4 className="text-xs font-bold text-[#172033] dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5 font-serif">
                 <Camera className="w-3.5 h-3.5 text-[#0F766E]" />
-                EXIF Metadata (JPEG only)
+                {report?.mediaType === 'video' ? 'Video Metadata (container)' : 'EXIF Metadata (JPEG only)'}
               </h4>
               <div className="p-3.5 rounded-xl bg-[#F8F7F3] dark:bg-slate-900 border border-[#E2E5E9] dark:border-slate-800 space-y-1.5 text-xs">
                 <div className="flex justify-between py-1 border-b border-[#E2E5E9] dark:border-slate-800">
@@ -504,7 +504,7 @@ export const MediaForensicsView: React.FC = () => {
                     className={`font-bold px-2 py-0.5 rounded text-[10px] ${
                       report?.exifData?.metadataIntegrity === 'Modified'
                         ? 'bg-[#B45309]/10 text-[#B45309]'
-                        : report?.exifData?.metadataIntegrity === 'Intact'
+                        : report?.exifData?.metadataIntegrity === 'Intact' || report?.exifData?.metadataIntegrity === 'Camera metadata'
                         ? 'bg-[#15803D]/10 text-[#15803D]'
                         : 'bg-slate-500/10 text-[#475569] dark:text-slate-300'
                     }`}

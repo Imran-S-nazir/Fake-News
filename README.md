@@ -43,7 +43,7 @@ npm start
 
 ## Image authenticity pipeline
 
-Every image (upload, pasted with Ctrl+V on the Media page, or URL) is checked with five independent signals. They run
+Every image (upload, pasted with Ctrl+V on the Media page, or URL) is checked with five independent signals (videos: see [Video authenticity checks](#video-authenticity-checks)). They run
 in parallel, and each one fails on its own without breaking the others. A combiner then turns them into one verdict:
 **Likely real**, **Suspicious: needs review**, **Likely AI-generated** or **Inconclusive**. The confidence is capped
 at 95% (`IMAGE_MAX_CONFIDENCE`), and each signal's result is shown to the user.
@@ -72,6 +72,23 @@ returns `429` with `Retry-After`. Text checks are unchanged. Counters are in mem
 per process (move them to Redis if you run several instances).
 
 **Privacy:** when their keys are set, images are sent to Sightengine/Hive and Google Cloud Vision. Gemini already receives them.
+
+## Video authenticity checks
+
+Videos (MP4, MOV, WebM; upload up to 25 MB on the Media page) go through the same verdict rules as images, with the
+signals adapted (`server/imageSignals/video.ts`):
+
+| Signal | For video |
+|---|---|
+| Content Credentials (C2PA) | Read directly from MP4 / MOV (WebM is not supported by the C2PA reader) |
+| AI-generated / deepfake classifier | 3 key frames (at 15%, 50%, 85% of the clip) are scored; the median decides. One strongly AI frame among real ones is flagged as *suspicious* (possible inserted segment). The middle frame also gets Sightengine's face-deepfake score |
+| Video metadata | The container's own metadata: encoder, camera make/model, creation time, Apple / Android tags, XMP. AI-generator names (Sora, Runway, Kling, Veo, Pika, ...) or IPTC `trainedAlgorithmicMedia` mark it AI-generated; face-swap apps make it suspicious; FFmpeg re-encoding is explained, not counted against it |
+| Manipulation detection | Not available for video yet (TruFor is image-only). The frame-noise consistency check is shown as a weak indicator |
+| Reverse search | One key frame, context only (needs `GOOGLE_VISION_API_KEY`) |
+
+Gemini gets the whole video up to 8 MB, otherwise the key frames. **Limits:** only the sampled frames are classified, so
+a short fake segment between them can be missed; audio is not analysed (cloned voices are not detected). Cost per video
+with Sightengine: about 20 operations (`VIDEO_AI_FRAMES`, `VIDEO_DEEPFAKE_FRAMES`).
 
 ### C2PA trust list
 

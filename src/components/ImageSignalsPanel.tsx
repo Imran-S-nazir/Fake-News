@@ -35,6 +35,30 @@ function statusBadge(s: ImageSignalResult): { text: string; cls: string } {
 
 function SignalDetails({ s }: { s: ImageSignalResult }) {
   const d = s.details || {};
+  // Video container metadata (has `container`); image metadata is handled below
+  if (s.id === 'metadata' && d.container) {
+    const rows = [
+      ['Container', d.container],
+      ['Camera', [d.cameraMake, d.cameraModel].filter(Boolean).join(' ')],
+      ['Encoder / software', [d.software, d.encoder].filter(Boolean).join(' / ')],
+      ['Created', d.creationTime],
+    ].filter(([, v]) => v);
+    const flags = (d.flags || []).filter((f: any) => f.severity !== 'info');
+    return (
+      <div className="text-[10px] text-[#64748B] space-y-0.5">
+        {rows.map(([k, v]) => (
+          <p key={k}>
+            {k}: <span className="font-mono">{v}</span>
+          </p>
+        ))}
+        {flags.map((f: any) => (
+          <p key={f.code}>
+            <span className="font-semibold uppercase">{f.severity}</span>: {f.message}
+          </p>
+        ))}
+      </div>
+    );
+  }
   if (s.id === 'metadata' && Array.isArray(d.flags)) {
     const flags = d.flags.filter((f: any) => f.severity !== 'info');
     if (!flags.length) return null;
@@ -71,6 +95,17 @@ function SignalDetails({ s }: { s: ImageSignalResult }) {
             ))}
           </p>
         )}
+      </div>
+    );
+  }
+  if (s.id === 'ai_classifier' && Array.isArray(d.frames) && d.frames.length) {
+    return (
+      <div className="flex flex-wrap gap-1">
+        {d.frames.map((f: any) => (
+          <span key={f.timestamp} className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-[#E2E5E9] dark:border-slate-700 text-[10px] font-mono text-[#334155] dark:text-slate-300">
+            {f.timestamp}: {Math.round(f.ai * 100)}% AI{typeof f.deepfake === 'number' ? ` · ${Math.round(f.deepfake * 100)}% deepfake` : ''}
+          </span>
+        ))}
       </div>
     );
   }

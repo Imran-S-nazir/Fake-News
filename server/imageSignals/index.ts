@@ -65,3 +65,4 @@ export function buildImagePipelineReport(collected: CollectedSignals, geminiAiPr
 }
 
 export { combineSignals } from './combine';
+export { collectVideoSignals, buildVideoPipelineReport, keyFramesFromWorker } from './video';
