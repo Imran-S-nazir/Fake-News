@@ -132,6 +132,26 @@ hand after installing.
 - Metadata can be forged or removed. A missing camera tag is normal for shared images and is not counted against the image.
 - Reverse search shows where an image appears, not when it first appeared (Vision returns no dates).
 
+## Telegram bot
+
+People send or forward a claim, link, photo, screenshot or video to the bot and get the verdict back in the chat
+(`server/telegramBot.ts`). It uses the same checks, result cache and media limits as the website.
+
+1. In Telegram, open **@BotFather**, send `/newbot`, choose a name and a username ending in `bot`, and copy the token.
+2. Add `TELEGRAM_BOT_TOKEN="..."` to `.env` and restart the server. The console shows `Telegram bot: @yourbot`.
+3. Open your bot in Telegram and send `/start`.
+
+- **Private chats:** every message is checked. A photo/video caption is treated as the claim.
+- **Groups:** add the bot, then reply to a message with `/check` (or `/check some claim`). Other messages are ignored.
+- **Commands:** `/check`, `/recheck` (repeat without saved results), `/lang hi|en|hinglish|bn|ta|te|mr`, `/help`.
+- **Limits:** 20 checks per user per hour (`TELEGRAM_RATE_LIMIT_PER_USER`); images and videos also count toward the
+  media limits. Files over 20 MB cannot be downloaded by bots. Voice messages are not supported yet.
+- **Access:** anyone who finds the bot can use it (on your API quotas). Set `TELEGRAM_ALLOWED_USERS` to restrict it.
+- It uses long polling, so it works on your own PC without a public address. Only one running server may use a token
+  (a second one logs a 409 conflict). Chat language settings are kept in memory and reset on restart.
+- Privacy: messages sent to the bot go to Gemini and the configured checking services, and results are saved to
+  history without a user account. `/start` tells users this.
+
 ## Result cache
 
 Identical checks reuse the earlier result (`server/resultCache.ts`, stored in the SQLite table `result_cache`):
@@ -153,6 +173,11 @@ Identical checks reuse the earlier result (`server/resultCache.ts`, stored in th
 
 - Without a Gemini key (or when quota is exhausted) the app still runs; checks fall back to the local
   evidence database and return **UNVERIFIED** rather than guessing.
+- **Gemini requests per check:** text / link / social post 1; image verification 2 (one request reads the image's text
+  and does the visual review, then the claim check); video verification 1 when a dedicated classifier (Sightengine/Hive)
+  is set, otherwise 2; Media page 1. Identical checks are served from the result cache with 0 requests.
+- A model that answers 429 (quota used up) is skipped until its quota is likely back (about 1 hour for daily limits,
+  Google's suggested delay for per-minute limits), so later checks go straight to a model that still works.
 - Google Search grounding is used when your Gemini plan allows it; otherwise the server automatically
   retries without it and notes this in the result's limitations.
 - Forensic scores are statistical indicators, not proof.

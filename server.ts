@@ -7,6 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './server/routes/api';
 import { authRouter } from './server/routes/auth';
 import { getDatabase } from './server/db';
+import { startTelegramBot } from './server/telegramBot';
 
 import http from 'http';
 
@@ -60,6 +61,8 @@ async function startServer(initialPort: number = Number(process.env.PORT) || 300
       console.log(`  TruthCheck App is running and ready!`);
       console.log(`  Local URL:  http://localhost:${port}`);
       console.log(`======================================================\n`);
+      // Telegram bot (only when TELEGRAM_BOT_TOKEN is set): long polling, so it works without a public URL
+      startTelegramBot().catch((err) => console.warn('[Telegram] failed to start:', err?.message || err));
     });
 
     httpServer.on('error', (err: any) => {

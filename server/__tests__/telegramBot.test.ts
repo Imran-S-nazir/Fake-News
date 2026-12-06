@@ -1,0 +1,250 @@
+import { test, describe, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'truthcheck-telegram-'));
+process.env.TRUTHCHECK_DB_PATH = path.join(tmpDir, 'test.db');
+for (const k of [
+  'GOOGLE_FACTCHECK_KEY', 'TAVILY_API_KEY', 'BRAVE_SEARCH_API_KEY', 'SIGHTENGINE_API_USER', 'SIGHTENGINE_API_SECRET', 'HIVE_API_KEY',
+  'GOOGLE_VISION_API_KEY', 'TRUFOR_DIR', 'TELEGRAM_ALLOWED_USERS', 'TELEGRAM_RATE_LIMIT_PER_USER', 'MEDIA_RATE_LIMIT_PER_USER', 'GEMINI_MODEL',
+]) delete process.env[k];
+const TOKEN = '123456789:AAFakeTokenForTestsOnly_abcdefghijk';
+process.env.TELEGRAM_BOT_TOKEN = TOKEN;
+process.env.GEMINI_API_KEY = 'test-key';
+process.env.GEMINI_SEARCH_GROUNDING = 'off';
+
+const bot = await import('../telegramBot');
+const { setGeminiClientForTesting, resetGeminiModelPauses } = await import('../geminiService');
+const { clearResultCache } = await import('../resultCache');
+const { resetMediaRateLimits } = await import('../mediaGuard');
+const { getVerifications } = await import('../db');
+
+const realFetch = globalThis.fetch;
+const JPEG = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'c2pa', 'plain.jpg'));
+
+let tgCalls: Array<{ method: string; body: any }> = [];
+let fileSize = JPEG.length;
+let prompts: string[] = [];
+let geminiCalls = 0;
+let reply: any;
+
+const sent = () => tgCalls.filter((c) => c.method === 'sendMessage');
+const edits = () => tgCalls.filter((c) => c.method === 'editMessageText');
+/** The final text shown to the user for the last check (the edited "Checking…" message). */
+const lastAnswer = () => edits().at(-1)?.body.text as string;
+
+before(() => {
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input);
+    if (url.startsWith(`https://api.telegram.org/file/bot${TOKEN}/`)) return new Response(JPEG, { status: 200 });
+    const m = url.match(/^https:\/\/api\.telegram\.org\/bot[^/]+\/(\w+)$/);
+    if (m) {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      tgCalls.push({ method: m[1], body });
+      const result =
+        m[1] === 'sendMessage' ? { message_id: 1000 + tgCalls.length } : m[1] === 'getFile' ? { file_id: body.file_id, file_path: 'photos/file_1.jpg', file_size: fileSize } : true;
+      return new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+});
+after(() => {
+  globalThis.fetch = realFetch;
+  setGeminiClientForTesting(null);
+});
+beforeEach(() => {
+  tgCalls = [];
+  prompts = [];
+  geminiCalls = 0;
+  fileSize = JPEG.length;
+  reply = {
+    verdict: 'LIKELY FALSE', confidence: 'HIGH', claim: 'Penguins signed a <lunar> treaty', summary: 'No such treaty exists & never did.',
+    forensics: { assessment: 'Likely Authentic', confidence: 'MEDIUM', aiGeneratedProbability: 3, indicators: [], contextNote: 'n' },
+    reading: { hasText: true, kind: 'chat_screenshot', text: 'Penguins signed a treaty', mainClaim: 'Penguins signed a treaty', checkable: true, attributedSource: 'Family Group' },
+    assessment: 'Likely Authentic', aiGeneratedProbability: 3, indicators: [], contextNote: 'n',
+  };
+  setGeminiClientForTesting({
+    models: {
+      generateContent: async (req: any) => {
+        geminiCalls++;
+        prompts.push(req.contents[0].parts.find((p: any) => p.text)?.text || '');
+        return { text: JSON.stringify(reply), candidates: [] };
+      },
+    },
+  } as any);
+  bot.resetTelegramState();
+  bot.setBotUsernameForTesting('TruthCheckTestBot');
+  clearResultCache();
+  resetMediaRateLimits();
+  resetGeminiModelPauses();
+  delete process.env.TELEGRAM_ALLOWED_USERS;
+  delete process.env.TELEGRAM_RATE_LIMIT_PER_USER;
+});
+
+let nextId = 1;
+const msg = (over: any = {}) => ({
+  update_id: nextId,
+  message: { message_id: nextId++, chat: { id: 42, type: 'private' }, from: { id: 7, username: 'alice' }, ...over },
+});
+const group = (over: any = {}) => msg({ chat: { id: -100, type: 'supergroup' }, ...over });
+
+describe('commands', () => {
+  test('/start and /help explain the bot, including what happens to the data', async () => {
+    await bot.handleUpdate(msg({ text: '/start' }));
+    assert.equal(sent().length, 1);
+    assert.match(sent()[0].body.text, /Send or forward me a claim/);
+    assert.match(sent()[0].body.text, /processed by AI/);
+    assert.equal(sent()[0].body.parse_mode, 'HTML');
+  });
+
+  test('/lang sets the reply language used for the checks', async () => {
+    await bot.handleUpdate(msg({ text: '/lang hi' }));
+    assert.match(sent()[0].body.text, /reply in <b>hi<\/b>/);
+    await bot.handleUpdate(msg({ text: 'Penguins signed a lunar treaty' }));
+    assert.match(prompts.at(-1)!, /INPUT LANGUAGE: Hindi/);
+    await bot.handleUpdate(msg({ text: '/lang klingon' }));
+    assert.match(sent().at(-1)!.body.text, /Unknown language/);
+  });
+
+  test('Hindi script is answered in Hindi without /lang', async () => {
+    await bot.handleUpdate(msg({ text: 'भारत की राजधानी नई दिल्ली है' }));
+    assert.match(prompts.at(-1)!, /INPUT LANGUAGE: Hindi/);
+  });
+
+  test('commands for another bot are ignored', async () => {
+    await bot.handleUpdate(group({ text: '/check@SomeOtherBot hello' }));
+    assert.equal(tgCalls.length, 0);
+  });
+});
+
+describe('private chat checks', () => {
+  test('a text claim: "Checking…" is sent, then edited into the verdict with escaped HTML', async () => {
+    await bot.handleUpdate(msg({ text: 'Penguins signed a lunar treaty' }));
+    assert.match(sent()[0].body.text, /Checking/);
+    assert.equal(sent()[0].body.reply_parameters.message_id, nextId - 1);
+    const answer = lastAnswer();
+    // No sources were retrieved in this test, so the app caps confidence at LOW
+    assert.match(answer, /^❌ <b>LIKELY FALSE<\/b> \(low confidence\)/);
+    assert.match(answer, /Penguins signed a &lt;lunar&gt; treaty/);
+    assert.match(answer, /never did\./);
+    assert.match(answer, /evidence, not certainty/);
+    assert.equal(geminiCalls, 1);
+  });
+
+  test('a photo is downloaded and checked as an image; the bot token never reaches the result or history', async () => {
+    await bot.handleUpdate(msg({ photo: [{ file_id: 'small', file_size: 100 }, { file_id: 'large', file_size: JPEG.length }], caption: 'Is this real?' }));
+    assert.deepEqual(tgCalls.find((c) => c.method === 'getFile')!.body, { file_id: 'large' });
+    const answer = lastAnswer();
+    // No dedicated classifier in this test, so the picture checks are inconclusive
+    assert.match(answer, /<b>Image checks:<\/b> Inconclusive/);
+    assert.match(answer, /Image presented as coming from: Family Group/);
+    const stored = JSON.stringify(getVerifications(50));
+    assert.ok(!stored.includes(TOKEN) && !stored.includes('AAFakeToken'), 'token must not be stored');
+  });
+
+  test('files over 20 MB are refused with a clear message', async () => {
+    await bot.handleUpdate(msg({ video: { file_id: 'v', file_size: 30 * 1024 * 1024, mime_type: 'video/mp4' } }));
+    assert.match(lastAnswer(), /larger than 20 MB/);
+    assert.equal(tgCalls.filter((c) => c.method === 'getFile').length, 0);
+  });
+
+  test('voice messages get an explanation instead of silence', async () => {
+    await bot.handleUpdate(msg({ voice: { file_id: 'x' } }));
+    assert.match(sent()[0].body.text, /Voice and audio messages cannot be checked yet/);
+  });
+
+  test('the same claim again is served from the cache (and says so); /recheck runs a fresh check', async () => {
+    await bot.handleUpdate(msg({ text: 'Claim for the cache' }));
+    await bot.handleUpdate(msg({ text: 'claim for   the CACHE' }));
+    assert.equal(geminiCalls, 1);
+    assert.match(lastAnswer(), /reused that result\. Send \/recheck/);
+    await bot.handleUpdate(msg({ text: '/recheck' }));
+    assert.equal(geminiCalls, 2);
+    assert.doesNotMatch(lastAnswer(), /reused that result/);
+  });
+});
+
+describe('groups', () => {
+  test('ordinary group messages are ignored', async () => {
+    await bot.handleUpdate(group({ text: 'Penguins signed a lunar treaty' }));
+    assert.equal(tgCalls.length, 0);
+  });
+
+  test('/check as a reply checks the replied-to message and answers under it', async () => {
+    await bot.handleUpdate(group({ text: '/check', reply_to_message: { message_id: 555, text: 'WhatsApp will charge Rs 99 a month' } }));
+    assert.equal(sent()[0].body.reply_parameters.message_id, 555);
+    assert.match(prompts.at(-1)!, /WhatsApp will charge Rs 99 a month/);
+    assert.match(lastAnswer(), /LIKELY FALSE/);
+  });
+
+  test('/check with text, and /check alone explains how to use it', async () => {
+    await bot.handleUpdate(group({ text: '/check@TruthCheckTestBot Moon landing was faked' }));
+    assert.match(prompts.at(-1)!, /Moon landing was faked/);
+    tgCalls = [];
+    await bot.handleUpdate(group({ text: '/check' }));
+    assert.match(sent()[0].body.text, /Reply to a message with \/check/);
+  });
+});
+
+describe('limits and access', () => {
+  test('per-user hourly limit', async () => {
+    process.env.TELEGRAM_RATE_LIMIT_PER_USER = '1';
+    await bot.handleUpdate(msg({ text: 'First distinct claim' }));
+    await bot.handleUpdate(msg({ text: 'Second distinct claim' }));
+    assert.match(sent().at(-1)!.body.text, /limit of 1 checks per hour/);
+    assert.equal(geminiCalls, 1);
+  });
+
+  test('a cached answer does not use up the limit', async () => {
+    process.env.TELEGRAM_RATE_LIMIT_PER_USER = '2';
+    await bot.handleUpdate(msg({ text: 'Repeated claim' }));
+    await bot.handleUpdate(msg({ text: 'Repeated claim' }));
+    await bot.handleUpdate(msg({ text: 'Another claim' }));
+    assert.match(lastAnswer(), /LIKELY FALSE/, 'third check still allowed: the cached one was refunded');
+  });
+
+  test('TELEGRAM_ALLOWED_USERS restricts who can use it (by id or @username)', async () => {
+    process.env.TELEGRAM_ALLOWED_USERS = '@alice, 99';
+    await bot.handleUpdate(msg({ from: { id: 8, username: 'mallory' }, text: 'some claim' }));
+    assert.match(sent()[0].body.text, /private/);
+    assert.equal(geminiCalls, 0);
+    await bot.handleUpdate(msg({ from: { id: 99 }, text: 'claim by id' }));
+    await bot.handleUpdate(msg({ text: 'claim by username' }));
+    assert.equal(geminiCalls, 2);
+  });
+});
+
+describe('parsing and formatting', () => {
+  test('what can be checked in a message', () => {
+    assert.deepEqual(bot.requestFromMessage({ text: '  hello  ' }), { kind: 'text', text: 'hello' });
+    assert.equal((bot.requestFromMessage({ document: { file_id: 'd', mime_type: 'image/png' } }) as any).mediaType, 'image');
+    assert.match((bot.requestFromMessage({ document: { file_id: 'd', mime_type: 'application/pdf' } }) as any).unsupported, /Only text/);
+    assert.equal(bot.requestFromMessage({ sticker: {} }), null);
+    assert.equal((bot.requestFromMessage({ animation: { file_id: 'a' } }) as any).mediaType, 'video');
+  });
+
+  test('sources are listed as links (only http/https), at most 3', () => {
+    const text = bot.formatResult({
+      verdict: 'LIKELY TRUE', confidence: 'MEDIUM', claim: 'c', summary: 's', inputType: 'text',
+      supporting_evidence: [
+        { publisher: 'Reuters', url: 'https://reuters.com/a', title: 't' },
+        { publisher: 'Bad', url: 'javascript:alert(1)', title: 't' },
+        { publisher: 'AP', url: 'https://apnews.com/b?x=1&y=2', title: 't' },
+      ],
+      contradicting_evidence: [],
+      sources: [],
+    } as any);
+    assert.match(text, /<a href="https:\/\/reuters\.com\/a">Reuters<\/a>/);
+    assert.match(text, /href="https:\/\/apnews\.com\/b\?x=1&amp;y=2"/);
+    assert.doesNotMatch(text, /javascript:/);
+  });
+
+  test('token format check', () => {
+    assert.equal(bot.telegramConfigured(), true);
+    process.env.TELEGRAM_BOT_TOKEN = 'not-a-token';
+    assert.equal(bot.telegramConfigured(), false);
+    process.env.TELEGRAM_BOT_TOKEN = TOKEN;
+  });
+});

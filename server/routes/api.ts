@@ -1,9 +1,9 @@
 import { Router, Request, Response } from 'express';
-import { extractClaimsWithAI, verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI, readImageText, isTextImage } from '../geminiService';
+import { extractClaimsWithAI, analyzeMediaForensics, getGeminiAI } from '../geminiService';
 import { CURATED_SOURCES, SUPPORTED_LANGUAGES } from '../../src/data/knowledgeBase';
 import { buildSourceIntelligence } from '../sourceUsage';
 import { loadMedia } from '../mediaUtils';
-import { VerificationResult, MediaForensicsReport, BotMessage, SourceClaimVerification, SourceClaimVerificationStatus } from '../../src/types';
+import { VerificationResult, BotMessage, SourceClaimVerification, SourceClaimVerificationStatus } from '../../src/types';
 import { factCheckConfigured } from '../webSearch';
 import {
   normalizeHostname,
@@ -12,7 +12,6 @@ import {
 } from '../sourceVerification';
 import { extractNewsApiArticles } from '../sourceArticles';
 import {
-  saveVerification,
   getVerifications,
   getVerificationById,
   getVerificationOwner,
@@ -24,15 +23,13 @@ import {
 } from '../db';
 import { optionalAuth, requireAuth, AuthenticatedRequest } from './auth';
 import { guardMedia, refundMediaSlotFor } from '../mediaGuard';
+import { persistResult, runVerification, applyMediaVerdict } from '../verification';
 import {
   withResultCache,
   cacheKey,
   cacheTtlMs,
-  normalizeForCache,
   hashMedia,
-  isCompleteVerification,
   isCompleteForensics,
-  asReusedVerification,
   resultCacheStats,
 } from '../resultCache';
 
@@ -41,141 +38,8 @@ export const apiRouter = Router();
 type InputType = VerificationResult['inputType'];
 const INPUT_TYPES: InputType[] = ['text', 'url', 'image', 'video', 'social'];
 
-function persistResult(result: VerificationResult, userId?: string | null) {
-  // Nothing was checked when the AI was unreachable; saving it would count as a real UNVERIFIED check
-  if (result.analysisPerformed === false) return;
-  // Heatmap images are large base64 blobs; keep them in the live response only
-  const stored: VerificationResult = result.media_forensics
-    ? {
-        ...result,
-        media_forensics: {
-          ...result.media_forensics,
-          elaHeatmapDataUrl: undefined,
-          noiseAnalysis: result.media_forensics.noiseAnalysis && { ...result.media_forensics.noiseAnalysis, heatmapDataUrl: undefined },
-          imagePipeline: result.media_forensics.imagePipeline && { ...result.media_forensics.imagePipeline, manipulationHeatmapDataUrl: undefined },
-        },
-      }
-    : result;
-  saveVerification({
-    id: result.id,
-    user_id: userId || null,
-    input_type: result.inputType,
-    input_content: result.inputContent,
-    language: result.language,
-    verdict: result.verdict,
-    confidence: result.confidence,
-    claim: result.claim,
-    summary: result.summary,
-    result_json: JSON.stringify(stored),
-    created_at: result.timestamp,
-  });
-}
-
-/** Shared pipeline for every verification entry point. */
-async function runVerification(
-  content: string,
-  type: InputType,
-  language: string,
-  claimContext?: string,
-  opts: { fresh?: boolean } = {}
-): Promise<{ result: VerificationResult; cached: boolean }> {
-  const ctx = (claimContext || '').trim();
-  const ctxKey = normalizeForCache(ctx, 'text');
-
-  if (type === 'image' || type === 'video') {
-    const media = await loadMedia(content.trim());
-    const analyse = async () => {
-      // Forensics start right away; the claim check waits for the image's text to be read (it searches for that claim)
-      const forensicsJob = analyzeMediaForensics(content, type, media);
-      const imageText = type === 'image' ? await readImageText(media) : null;
-      const [result, forensics] = await Promise.all([
-        verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined, media, imageText }),
-        forensicsJob,
-      ]);
-      if (type === 'image' && !imageText && media && getGeminiAI() && result.analysisPerformed !== false) {
-        result.limitations = [
-          ...(result.limitations || []),
-          'The text in the image could not be read (the AI service did not respond in time), so any claim written in it was not fact-checked.',
-        ];
-      }
-      return applyMediaVerdict(result, forensics);
-    };
-    if (!media) return { result: await analyse(), cached: false };
-    // Same file bytes = same media, whatever its name or URL
-    const out = await withResultCache({
-      kind: `verify-${type}`,
-      key: cacheKey(['verify', type, language, ctxKey, hashMedia(media.buffer)]),
-      ttlMs: cacheTtlMs('media'),
-      fresh: opts.fresh,
-      compute: analyse,
-      cacheable: isCompleteVerification,
-    });
-    if (!out.hit) return { result: out.value, cached: false };
-    const reused = asReusedVerification(out.value, out.cachedAt);
-    // The same file may have come from a different URL: show this request's input
-    const display = content.trim().startsWith('data:') ? `[Uploaded ${type}]` : content.trim();
-    reused.inputContent = ctx ? `${display} — ${ctx}` : display;
-    return { result: reused, cached: true };
-  }
-
-  const out = await withResultCache({
-    kind: `verify-${type}`,
-    key: cacheKey(['verify', type, language, ctxKey, normalizeForCache(content, type)]),
-    ttlMs: cacheTtlMs('text'),
-    fresh: opts.fresh,
-    compute: () => verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined }),
-    cacheable: isCompleteVerification,
-  });
-  return out.hit ? { result: asReusedVerification(out.value, out.cachedAt), cached: true } : { result: out.value, cached: false };
-}
-
-/**
- * Attaches the media forensics to a verification. When the media checks find manipulation or AI generation with at
- * least MEDIUM confidence, the verdict becomes MANIPULATED MEDIA, and the confidence and explanation are rewritten to
- * match, so the result never shows "Manipulated" next to text saying nothing was checked.
- */
-export function applyMediaVerdict(result: VerificationResult, forensics: MediaForensicsReport): VerificationResult {
-  result.media_forensics = forensics;
-  const flagged =
-    (forensics.assessment === 'Potentially Manipulated' || forensics.assessment === 'Synthetic / AI-Generated') &&
-    forensics.confidence !== 'LOW';
-  const what = forensics.assessment === 'Synthetic / AI-Generated' ? 'likely AI-generated' : 'likely edited or manipulated';
-  const pipeline = forensics.imagePipeline;
-  const kind = result.inputType === 'video' || forensics.mediaType === 'video' ? 'video' : 'image';
-  const detail = pipeline && pipeline.verdict !== 'inconclusive' ? ` (combined ${kind} checks: ${pipeline.verdictLabel}, ${pipeline.confidence}% confidence)` : '';
-
-  // Screenshots, forwards and notices: the verdict is about their text. A "real" (not AI-generated) picture says
-  // nothing about whether the text is true, and a detector flag must not hide the fact-check of the claim.
-  if (isTextImage(result.imageText)) {
-    if (pipeline?.verdict === 'likely_real') {
-      pipeline.verdictLabel = 'No sign of AI generation';
-      pipeline.reasons.unshift('This image is mostly text. These checks only show whether the picture was AI-generated or edited, not whether its text is true.');
-    }
-    result.limitations = [
-      'The image is mostly text (a screenshot, forward or notice), so the verdict is about its text. The image checks only test whether the picture itself was AI-generated or edited.',
-      ...(result.limitations || []),
-    ];
-    if (flagged) {
-      result.summary = `${result.summary} The image checks also found the picture is ${what}${detail}.`;
-    }
-    return result;
-  }
-
-  if (!flagged) return result;
-  const claimPart =
-    result.analysisPerformed === false
-      ? 'The AI analysis of the accompanying claim did not run (the AI service did not respond), so this verdict is based on the media checks only.'
-      : `Claim analysis: ${result.summary}`;
-
-  result.verdict = 'MANIPULATED MEDIA';
-  result.confidence = forensics.confidence;
-  result.summary = `The media checks found this ${kind} is ${what}${detail}. ${claimPart}`;
-  result.limitations = [
-    'The verdict was set to MANIPULATED MEDIA by the image/video forensic checks, which are statistical indicators, not proof.',
-    ...(result.limitations || []),
-  ];
-  return result;
-}
+// Shared with the Telegram bot (server/verification.ts); applyMediaVerdict re-exported for tests
+export { applyMediaVerdict };
 
 // Health check endpoint
 apiRouter.get('/health', (req: Request, res: Response) => {

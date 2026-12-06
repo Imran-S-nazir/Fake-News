@@ -1,0 +1,462 @@
+import { VerificationResult } from '../src/types';
+import { runVerification, persistResult, InputType } from './verification';
+import { takeMediaSlot, refundMediaSlot, mediaLimits } from './mediaGuard';
+import { SUPPORTED_LANGUAGES } from '../src/data/knowledgeBase';
+
+/**
+ * Telegram bot: people send or forward a message, link, photo, screenshot or video and get a verdict back.
+ *
+ * Runs inside the server with long polling (no public URL needed) when TELEGRAM_BOT_TOKEN is set.
+ *  - Private chats: every message is checked.
+ *  - Groups: only "/check" (as a reply to a message, or followed by text), so the bot does not answer every message.
+ *  - /lang sets the reply language for the chat; /recheck repeats the last check without the result cache.
+ * Uses the same pipeline, result cache and media rate limits as the website.
+ *
+ * Settings: TELEGRAM_BOT_TOKEN, TELEGRAM_ALLOWED_USERS (optional: comma-separated user ids or @usernames),
+ * TELEGRAM_RATE_LIMIT_PER_USER (checks per user per hour, default 20).
+ */
+
+const API = 'https://api.telegram.org';
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
+const MAX_CONCURRENT = 3;
+const HOUR = 3600_000;
+
+const token = () => process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+export const telegramConfigured = () => /^\d+:[\w-]{20,}$/.test(token());
+
+class TelegramError extends Error {
+  constructor(public method: string, public code: number, description: string) {
+    super(`Telegram ${method} failed (${code}): ${description}`);
+  }
+}
+
+async function tg<T = any>(method: string, body: Record<string, unknown> = {}, timeoutMs = 15000): Promise<T> {
+  const res = await fetch(`${API}/bot${token()}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const json: any = await res.json().catch(() => ({}));
+  if (!json.ok) throw new TelegramError(method, json.error_code || res.status, json.description || 'unknown error');
+  return json.result as T;
+}
+
+// ---------- per-chat state ----------
+
+const chatLanguage = new Map<number, string>();
+const lastRequest = new Map<number, CheckRequest>();
+const userHits = new Map<string, number[]>();
+let botUsername = '';
+
+/** Test hook. */
+export function resetTelegramState() {
+  chatLanguage.clear();
+  lastRequest.clear();
+  userHits.clear();
+  botUsername = '';
+}
+
+function perUserLimit(): number {
+  const v = Number(process.env.TELEGRAM_RATE_LIMIT_PER_USER);
+  return Number.isInteger(v) && v > 0 ? v : 20;
+}
+
+/** Rolling one-hour limit per Telegram user, for all checks (each one can call Gemini). Returns ms to wait, or 0. */
+function takeUserSlot(userKey: string, now = Date.now()): number {
+  const hits = (userHits.get(userKey) || []).filter((t) => t > now - HOUR);
+  if (hits.length >= perUserLimit()) {
+    userHits.set(userKey, hits);
+    return hits[0] + HOUR - now;
+  }
+  hits.push(now);
+  userHits.set(userKey, hits);
+  return 0;
+}
+
+function refundUserSlot(userKey: string, at: number) {
+  const hits = userHits.get(userKey);
+  const i = hits ? hits.lastIndexOf(at) : -1;
+  if (hits && i !== -1) hits.splice(i, 1);
+}
+
+function isAllowed(user: any): boolean {
+  const list = (process.env.TELEGRAM_ALLOWED_USERS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase().replace(/^@/, ''))
+    .filter(Boolean);
+  if (!list.length) return true;
+  return list.includes(String(user?.id)) || (!!user?.username && list.includes(String(user.username).toLowerCase()));
+}
+
+const LANG_CODES = SUPPORTED_LANGUAGES.map((l: any) => l.code);
+
+function languageFor(chatId: number, text: string): string {
+  const set = chatLanguage.get(chatId);
+  if (set) return set;
+  if (/[ऀ-ॿ]/.test(text)) return 'hi';
+  if (/[ঀ-৿]/.test(text)) return 'bn';
+  if (/[஀-௿]/.test(text)) return 'ta';
+  if (/[ఀ-౿]/.test(text)) return 'te';
+  return 'en';
+}
+
+// ---------- message → check ----------
+
+export interface CheckRequest {
+  kind: 'text' | 'media';
+  text?: string;
+  fileId?: string;
+  fileSize?: number;
+  mimeType?: string;
+  mediaType?: 'image' | 'video';
+  caption?: string;
+}
+
+/** What in a message can be checked. Exported for tests. */
+export function requestFromMessage(m: any): CheckRequest | { unsupported: string } | null {
+  if (!m) return null;
+  const caption = typeof m.caption === 'string' ? m.caption.slice(0, 1000) : undefined;
+  if (Array.isArray(m.photo) && m.photo.length) {
+    const p = m.photo[m.photo.length - 1]; // largest size
+    return { kind: 'media', mediaType: 'image', fileId: p.file_id, fileSize: p.file_size, mimeType: 'image/jpeg', caption };
+  }
+  if (m.video) return { kind: 'media', mediaType: 'video', fileId: m.video.file_id, fileSize: m.video.file_size, mimeType: m.video.mime_type || 'video/mp4', caption };
+  if (m.animation) return { kind: 'media', mediaType: 'video', fileId: m.animation.file_id, fileSize: m.animation.file_size, mimeType: m.animation.mime_type || 'video/mp4', caption };
+  if (m.document) {
+    const mime = String(m.document.mime_type || '');
+    if (mime.startsWith('image/')) return { kind: 'media', mediaType: 'image', fileId: m.document.file_id, fileSize: m.document.file_size, mimeType: mime, caption };
+    if (mime.startsWith('video/')) return { kind: 'media', mediaType: 'video', fileId: m.document.file_id, fileSize: m.document.file_size, mimeType: mime, caption };
+    return { unsupported: 'Only text, links, photos and videos can be checked.' };
+  }
+  if (m.voice || m.audio || m.video_note) return { unsupported: 'Voice and audio messages cannot be checked yet. Send the claim as text, or a photo/video.' };
+  if (m.sticker) return null;
+  if (typeof m.text === 'string' && m.text.trim()) return { kind: 'text', text: m.text.trim().slice(0, 4000) };
+  return null;
+}
+
+// ---------- reply formatting ----------
+
+const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+const VERDICT_ICON: Record<string, string> = {
+  'LIKELY TRUE': '✅',
+  'LIKELY FALSE': '❌',
+  MISLEADING: '⚠️',
+  'PARTIALLY TRUE': '🟡',
+  UNVERIFIED: '🔍',
+  OPINION: '💬',
+  SATIRE: '🎭',
+  'MANIPULATED MEDIA': '🖼️❌',
+};
+const CONF: Record<string, string> = { HIGH: 'high', MEDIUM: 'medium', LOW: 'low' };
+
+function ago(iso: string): string {
+  const min = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  if (min < 60) return `${min || 1} min ago`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+}
+
+/** The verdict as a Telegram HTML message (well under the 4096-character limit). Exported for tests. */
+export function formatResult(r: VerificationResult): string {
+  const lines: string[] = [];
+  lines.push(`${VERDICT_ICON[r.verdict] || '🔍'} <b>${esc(r.verdict)}</b> (${CONF[r.confidence] || 'low'} confidence)`);
+  if (r.claim) lines.push(`\n<b>Claim:</b> ${esc(cut(r.claim, 220))}`);
+  if (r.imageText?.hasText && r.imageText.attributedSource) lines.push(`<i>Image presented as coming from: ${esc(cut(r.imageText.attributedSource, 80))}</i>`);
+  if (r.summary) lines.push(`\n${esc(cut(r.summary, 700))}`);
+
+  const p = r.media_forensics?.imagePipeline;
+  if (p) {
+    const conf = p.verdict === 'inconclusive' ? '' : ` (${p.confidence}%)`;
+    lines.push(`\n<b>${r.inputType === 'video' ? 'Video' : 'Image'} checks:</b> ${esc(p.verdictLabel)}${conf}`);
+  }
+
+  const evidence = [...(r.contradicting_evidence || []), ...(r.supporting_evidence || [])].filter((e) => /^https?:\/\//.test(e.url)).slice(0, 3);
+  const sources = evidence.length
+    ? evidence.map((e) => ({ title: e.publisher || e.title, url: e.url }))
+    : (r.sources || []).filter((s) => /^https?:\/\//.test(s.url)).slice(0, 3).map((s) => ({ title: s.publisher || s.title, url: s.url }));
+  if (sources.length) {
+    lines.push('\n<b>Sources:</b>');
+    for (const s of sources) lines.push(`• <a href="${esc(s.url)}">${esc(cut(s.title || s.url, 60))}</a>`);
+  }
+
+  if (r.cachedFrom) lines.push(`\n♻️ <i>Same content was checked ${ago(r.cachedFrom)}; reused that result. Send /recheck for a fresh check.</i>`);
+  lines.push('\n<i>TruthCheck gives evidence, not certainty. Check the sources before sharing.</i>');
+  return lines.join('\n');
+}
+
+const HELP = `<b>TruthCheck bot</b>
+Send or forward me a claim, a link, a photo or screenshot, or a short video, and I will check it against published fact-checks and live news.
+
+• Add a caption to a photo or video to say what it supposedly shows.
+• In groups, reply to a message with /check, or write <code>/check claim text</code>.
+• /lang hi (or en, hinglish, bn, ta, te, mr) sets the reply language.
+• /recheck repeats your last check without using saved results.
+
+What you send is processed by AI and checking services (Google Gemini, search and image-analysis providers). Don't send private information. Results are evidence, not proof.`;
+
+// ---------- update handling ----------
+
+async function downloadFile(fileId: string): Promise<Buffer> {
+  const file = await tg<{ file_path?: string; file_size?: number }>('getFile', { file_id: fileId });
+  if (!file.file_path) throw new Error('Telegram did not return a file path');
+  if (file.file_size && file.file_size > MAX_DOWNLOAD_BYTES) throw new Error('too large');
+  const res = await fetch(`${API}/file/bot${token()}/${file.file_path}`, { signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error(`file download failed (${res.status})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_DOWNLOAD_BYTES) throw new Error('too large');
+  return buf;
+}
+
+async function reply(chatId: number, replyTo: number | undefined, text: string): Promise<number | undefined> {
+  const msg = await tg<{ message_id: number }>('sendMessage', {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML',
+    link_preview_options: { is_disabled: true },
+    ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
+  });
+  return msg?.message_id;
+}
+
+async function edit(chatId: number, messageId: number | undefined, text: string, replyTo?: number) {
+  if (!messageId) {
+    await reply(chatId, replyTo, text);
+    return;
+  }
+  try {
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+  } catch (err) {
+    console.warn('[Telegram] edit failed, sending a new message:', (err as Error).message);
+    await reply(chatId, replyTo, text);
+  }
+}
+
+async function runCheck(chatId: number, user: any, replyTo: number | undefined, req: CheckRequest, fresh: boolean) {
+  const userKey = `tg:${user?.id ?? chatId}`;
+  const at = Date.now();
+  const wait = takeUserSlot(userKey, at);
+  if (wait) {
+    await reply(chatId, replyTo, `⏳ You have reached the limit of ${perUserLimit()} checks per hour. Try again in ${Math.ceil(wait / 60000)} min.`);
+    return;
+  }
+  let mediaSlotAt: number | undefined;
+  if (req.kind === 'media') {
+    const limited = takeMediaSlot(userKey, at);
+    if (limited) {
+      refundUserSlot(userKey, at);
+      await reply(chatId, replyTo, `⏳ Too many image/video checks right now (limit ${mediaLimits().perUser} per hour). Try again in ${Math.ceil(limited.retryAfterSec / 60)} min.`);
+      return;
+    }
+    mediaSlotAt = at;
+  }
+  lastRequest.set(chatId, req);
+
+  const status = await reply(chatId, replyTo, req.kind === 'media' ? '🔍 Checking… images and videos take 10–60 seconds.' : '🔍 Checking… this usually takes 10–30 seconds.').catch(() => undefined);
+  tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
+
+  try {
+    const language = languageFor(chatId, req.text || req.caption || '');
+    let content: string;
+    let type: InputType;
+    let claimContext: string | undefined;
+    if (req.kind === 'media') {
+      if (req.fileSize && req.fileSize > MAX_DOWNLOAD_BYTES) throw new Error('too large');
+      const buf = await downloadFile(req.fileId!);
+      // A data URL, never the Telegram file URL (it contains the bot token)
+      content = `data:${req.mimeType || 'application/octet-stream'};base64,${buf.toString('base64')}`;
+      type = req.mediaType!;
+      claimContext = req.caption;
+    } else {
+      const text = req.text!;
+      content = text;
+      type = /^https?:\/\/\S+$/i.test(text) ? 'url' : 'social';
+    }
+    const { result, cached } = await runVerification(content, type, language, claimContext, { fresh });
+    if (cached) {
+      refundUserSlot(userKey, at);
+      if (mediaSlotAt !== undefined) refundMediaSlot(userKey, mediaSlotAt);
+    }
+    persistResult(result, null);
+    await edit(chatId, status, formatResult(result), replyTo);
+  } catch (err: any) {
+    const tooLarge = /too large/.test(String(err?.message));
+    if (!tooLarge) console.warn('[Telegram] check failed:', err?.message || err);
+    await edit(
+      chatId,
+      status,
+      tooLarge ? '⚠️ That file is larger than 20 MB, which bots can download. Send a shorter or compressed version.' : '⚠️ Sorry, the check failed. Please try again in a moment.',
+      replyTo
+    );
+  }
+}
+
+/** Handles one update from getUpdates. Exported for tests. */
+export async function handleUpdate(update: any): Promise<void> {
+  const m = update?.message;
+  if (!m?.chat) return;
+  const chatId: number = m.chat.id;
+  const isGroup = m.chat.type === 'group' || m.chat.type === 'supergroup';
+  const text: string = typeof m.text === 'string' ? m.text.trim() : '';
+  const cmd = text.match(/^\/(\w+)(?:@(\w+))?(?:\s+([\s\S]*))?$/);
+  if (cmd && cmd[2] && botUsername && cmd[2].toLowerCase() !== botUsername.toLowerCase()) return; // another bot's command
+
+  if (!isAllowed(m.from)) {
+    if (!isGroup) await reply(chatId, m.message_id, 'Sorry, this TruthCheck bot is private.');
+    return;
+  }
+
+  const command = cmd?.[1]?.toLowerCase();
+  const arg = (cmd?.[3] || '').trim();
+
+  if (command === 'start' || command === 'help') {
+    await reply(chatId, undefined, HELP);
+    return;
+  }
+  if (command === 'lang') {
+    if (!arg) {
+      await reply(chatId, m.message_id, `Reply language: <b>${esc(chatLanguage.get(chatId) || 'automatic (en, or the script you write in)')}</b>\nChoose with /lang followed by one of: ${LANG_CODES.join(', ')}`);
+    } else if (LANG_CODES.includes(arg.toLowerCase())) {
+      chatLanguage.set(chatId, arg.toLowerCase());
+      await reply(chatId, m.message_id, `✅ I will reply in <b>${esc(arg.toLowerCase())}</b>.`);
+    } else {
+      await reply(chatId, m.message_id, `Unknown language. Use one of: ${LANG_CODES.join(', ')}`);
+    }
+    return;
+  }
+  if (command === 'recheck') {
+    const last = lastRequest.get(chatId);
+    if (!last) await reply(chatId, m.message_id, 'Nothing to re-check yet. Send me something to check first.');
+    else await runCheck(chatId, m.from, m.message_id, last, true);
+    return;
+  }
+
+  let target: any = null;
+  let replyTo = m.message_id;
+  if (command === 'check') {
+    if (arg) target = { text: arg };
+    else if (m.reply_to_message) {
+      target = m.reply_to_message;
+      replyTo = m.reply_to_message.message_id;
+    } else {
+      await reply(chatId, m.message_id, 'Reply to a message with /check, or write <code>/check claim text</code>.');
+      return;
+    }
+  } else if (command) {
+    if (!isGroup) await reply(chatId, m.message_id, 'Unknown command. Send /help for what I can do.');
+    return;
+  } else if (isGroup) {
+    return; // groups: only /check
+  } else {
+    target = m;
+  }
+
+  const req = requestFromMessage(target);
+  if (!req) return;
+  if ('unsupported' in req) {
+    await reply(chatId, replyTo, `ℹ️ ${req.unsupported}`);
+    return;
+  }
+  await runCheck(chatId, m.from, replyTo, req, false);
+}
+
+// ---------- long polling ----------
+
+let running = false;
+let pollAbort: AbortController | null = null;
+let active = 0;
+const queue: any[] = [];
+
+function enqueue(update: any) {
+  queue.push(update);
+  pump();
+}
+
+function pump() {
+  while (active < MAX_CONCURRENT && queue.length) {
+    const u = queue.shift();
+    active++;
+    handleUpdate(u)
+      .catch((err) => console.warn('[Telegram] update failed:', err?.message || err))
+      .finally(() => {
+        active--;
+        pump();
+      });
+  }
+}
+
+/** Starts the bot if TELEGRAM_BOT_TOKEN is set. Safe to call once at server start. */
+export async function startTelegramBot(): Promise<boolean> {
+  if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) return false;
+  if (!telegramConfigured()) {
+    console.warn('[Telegram] TELEGRAM_BOT_TOKEN does not look like a bot token (expected 123456789:ABC...); the bot is off.');
+    return false;
+  }
+  if (running) return true;
+  try {
+    const me = await tg<{ username: string }>('getMe');
+    botUsername = me.username;
+    await tg('deleteWebhook', { drop_pending_updates: false }); // long polling and a webhook cannot both be active
+    await tg('setMyCommands', {
+      commands: [
+        { command: 'check', description: 'Check a message (reply to it) or text' },
+        { command: 'recheck', description: 'Repeat the last check without saved results' },
+        { command: 'lang', description: 'Set the reply language' },
+        { command: 'help', description: 'How to use TruthCheck' },
+      ],
+    }).catch(() => {});
+  } catch (err: any) {
+    console.warn(`[Telegram] could not start: ${err?.message || err}`);
+    return false;
+  }
+  running = true;
+  console.log(`  Telegram bot:  @${botUsername} (long polling)`);
+  void pollLoop();
+  return true;
+}
+
+async function pollLoop() {
+  let offset = 0;
+  let backoff = 1000;
+  while (running) {
+    pollAbort = new AbortController();
+    try {
+      const res = await fetch(`${API}/bot${token()}/getUpdates`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ offset, timeout: 30, allowed_updates: ['message'] }),
+        signal: AbortSignal.any([pollAbort.signal, AbortSignal.timeout(45000)]),
+      });
+      const json: any = await res.json();
+      if (!json.ok) {
+        if (json.error_code === 409) console.warn('[Telegram] another copy of this bot is already polling (409). Only one server can run the bot.');
+        else console.warn(`[Telegram] getUpdates failed (${json.error_code}): ${json.description}`);
+        await new Promise((r) => setTimeout(r, json.error_code === 409 ? 30000 : backoff));
+        backoff = Math.min(backoff * 2, 60000);
+        continue;
+      }
+      backoff = 1000;
+      for (const u of json.result || []) {
+        offset = Math.max(offset, u.update_id + 1);
+        enqueue(u);
+      }
+    } catch (err: any) {
+      if (!running) break;
+      if (err?.name !== 'TimeoutError') console.warn('[Telegram] polling error:', err?.message || err);
+      await new Promise((r) => setTimeout(r, backoff));
+      backoff = Math.min(backoff * 2, 60000);
+    }
+  }
+}
+
+export function stopTelegramBot() {
+  running = false;
+  pollAbort?.abort();
+}
+
+/** Test hook: sets the bot username used to ignore other bots' commands. */
+export function setBotUsernameForTesting(name: string) {
+  botUsername = name;
+}
