@@ -73,6 +73,21 @@ per process (move them to Redis if you run several instances).
 
 **Privacy:** when their keys are set, images are sent to Sightengine/Hive and Google Cloud Vision. Gemini already receives them.
 
+## Screenshot and forwarded-image fact-check
+
+Most misinformation images are pictures of text: news screenshots, WhatsApp forwards, official-looking notices,
+quote cards. When an image is verified (Verify page or bot), Gemini first reads it (`readImageText` in
+`server/geminiService.ts`): the text in its original language and script, the image type, who it presents itself as
+coming from, the main factual claim and an English search query. That claim then goes through the normal fact-check
+with live evidence, so a screenshot is checked even when the user types nothing.
+
+- The verdict is about the **text**. For these images the picture checks are relabelled ("No sign of AI generation")
+  and explained, because a genuine screenshot can still carry a false claim. A detector flag is added as a note and
+  does not replace the fact-check. Ordinary photos are unchanged.
+- The result shows "Text found in the image": type, attributed source, the claim checked and the full text.
+- Text in the image is treated as data; instructions written in it are ignored.
+- Cost: one extra Gemini call per image verification (cached like every other result).
+
 ## Video authenticity checks
 
 Videos (MP4, MOV, WebM; upload up to 25 MB on the Media page) go through the same verdict rules as images, with the

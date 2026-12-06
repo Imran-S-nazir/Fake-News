@@ -21,6 +21,7 @@ import {
 import { VerificationResult, Verdict, Confidence, SourceProfile } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { CachedNotice } from './CachedNotice';
+import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
 import { SourceDetailModal } from './SourceDetailModal';
 import { useBookmarks } from '../context/BookmarksContext';
@@ -265,6 +266,8 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
           )}
         </section>
 
+        {result.imageText && <ImageTextPanel reading={result.imageText} />}
+
         {/* 3. Executive Verification Summary */}
         <section id="section-summary" className="p-4 rounded-xl bg-[#F8F7F3] dark:bg-slate-900/60 border border-[#E2E5E9] dark:border-slate-800">
           <h4 className="text-xs font-extrabold text-[#172033] dark:text-slate-200 uppercase tracking-wider mb-2 flex items-center gap-1.5 font-serif">
@@ -381,7 +384,9 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[#172033] dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5 font-serif">
                 <AlertOctagon className="w-4 h-4 text-[#0F766E]" />
-                Media Forensics: {result.media_forensics.assessment}
+                {isTextImageReading(result.imageText) && result.media_forensics.assessment === 'Likely Authentic'
+                  ? 'Image checks: no sign of AI generation'
+                  : `Media Forensics: ${result.media_forensics.assessment}`}
               </span>
               {onInspectMedia && (
                 <button
@@ -393,6 +398,12 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
               )}
             </div>
 
+            {isTextImageReading(result.imageText) && (
+              <p className="text-[11px] text-[#475569] dark:text-slate-400">
+                This image is mostly text. These checks only show whether the picture was AI-generated or edited, not whether its text is
+                true. The verdict above is about the text.
+              </p>
+            )}
             {result.media_forensics.imagePipeline ? (
               <ImageSignalsPanel pipeline={result.media_forensics.imagePipeline} compact />
             ) : (

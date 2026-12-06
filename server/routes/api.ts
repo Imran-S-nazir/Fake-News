@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { extractClaimsWithAI, verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI } from '../geminiService';
+import { extractClaimsWithAI, verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI, readImageText, isTextImage } from '../geminiService';
 import { CURATED_SOURCES, SUPPORTED_LANGUAGES } from '../../src/data/knowledgeBase';
 import { buildSourceIntelligence } from '../sourceUsage';
 import { loadMedia } from '../mediaUtils';
@@ -85,10 +85,19 @@ async function runVerification(
   if (type === 'image' || type === 'video') {
     const media = await loadMedia(content.trim());
     const analyse = async () => {
+      // Forensics start right away; the claim check waits for the image's text to be read (it searches for that claim)
+      const forensicsJob = analyzeMediaForensics(content, type, media);
+      const imageText = type === 'image' ? await readImageText(media) : null;
       const [result, forensics] = await Promise.all([
-        verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined, media }),
-        analyzeMediaForensics(content, type, media),
+        verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined, media, imageText }),
+        forensicsJob,
       ]);
+      if (type === 'image' && !imageText && media && getGeminiAI() && result.analysisPerformed !== false) {
+        result.limitations = [
+          ...(result.limitations || []),
+          'The text in the image could not be read (the AI service did not respond in time), so any claim written in it was not fact-checked.',
+        ];
+      }
       return applyMediaVerdict(result, forensics);
     };
     if (!media) return { result: await analyse(), cached: false };
@@ -130,12 +139,29 @@ export function applyMediaVerdict(result: VerificationResult, forensics: MediaFo
   const flagged =
     (forensics.assessment === 'Potentially Manipulated' || forensics.assessment === 'Synthetic / AI-Generated') &&
     forensics.confidence !== 'LOW';
-  if (!flagged) return result;
-
   const what = forensics.assessment === 'Synthetic / AI-Generated' ? 'likely AI-generated' : 'likely edited or manipulated';
   const pipeline = forensics.imagePipeline;
   const kind = result.inputType === 'video' || forensics.mediaType === 'video' ? 'video' : 'image';
   const detail = pipeline && pipeline.verdict !== 'inconclusive' ? ` (combined ${kind} checks: ${pipeline.verdictLabel}, ${pipeline.confidence}% confidence)` : '';
+
+  // Screenshots, forwards and notices: the verdict is about their text. A "real" (not AI-generated) picture says
+  // nothing about whether the text is true, and a detector flag must not hide the fact-check of the claim.
+  if (isTextImage(result.imageText)) {
+    if (pipeline?.verdict === 'likely_real') {
+      pipeline.verdictLabel = 'No sign of AI generation';
+      pipeline.reasons.unshift('This image is mostly text. These checks only show whether the picture was AI-generated or edited, not whether its text is true.');
+    }
+    result.limitations = [
+      'The image is mostly text (a screenshot, forward or notice), so the verdict is about its text. The image checks only test whether the picture itself was AI-generated or edited.',
+      ...(result.limitations || []),
+    ];
+    if (flagged) {
+      result.summary = `${result.summary} The image checks also found the picture is ${what}${detail}.`;
+    }
+    return result;
+  }
+
+  if (!flagged) return result;
   const claimPart =
     result.analysisPerformed === false
       ? 'The AI analysis of the accompanying claim did not run (the AI service did not respond), so this verdict is based on the media checks only.'

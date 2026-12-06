@@ -186,6 +186,38 @@ export interface ImagePipelineReport {
   manipulationHeatmapDataUrl?: string;
 }
 
+/** What kind of picture it is; the "text" kinds are judged mainly on whether their text is true. */
+export type ImageTextKind =
+  | 'news_screenshot'
+  | 'social_post_screenshot'
+  | 'chat_screenshot'
+  | 'document_or_notice'
+  | 'quote_card'
+  | 'meme'
+  | 'text_graphic'
+  | 'photo_with_caption'
+  | 'photo_no_text'
+  | 'other';
+
+export interface ImageTextReading {
+  hasText: boolean;
+  kind: ImageTextKind;
+  /** Text visible in the image, as written (original language and script). */
+  text: string;
+  language?: string;
+  /** The central checkable claim, in the image's language. */
+  mainClaim?: string;
+  otherClaims: string[];
+  /** Outlet, account, logo or authority the image presents itself as coming from. */
+  attributedSource?: string;
+  dateShown?: string;
+  /** Short English web-search query used to look for evidence. */
+  searchQuery?: string;
+  /** False when the image makes no factual claim (greeting, advert, plain photo). */
+  checkable: boolean;
+  model?: string;
+}
+
 export interface MediaForensicsReport {
   /** Set when this report was reused from an identical earlier check of the same file (ISO time). */
   cachedFrom?: string;
@@ -246,6 +278,8 @@ export interface VerificationResult {
   limitations: string[];
   sources: VerificationSourceCitation[];
   media_forensics?: MediaForensicsReport;
+  /** Images only: the text read from the image (screenshots, forwards, notices) and the claim that was fact-checked. */
+  imageText?: ImageTextReading;
   modelVersion: string;
   safetyDisclaimer: string;
   /** false when the AI could not be reached and nothing was checked; such results are not saved. */

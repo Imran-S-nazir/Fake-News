@@ -14,7 +14,8 @@ import { getDatabase } from './db';
  * Stored in SQLite (table result_cache), so it survives restarts. Bump CACHE_VERSION when the analysis logic changes.
  */
 
-export const CACHE_VERSION = 1;
+// 2: images are now fact-checked on the text they contain
+export const CACHE_VERSION = 2;
 const MAX_VALUE_BYTES = 5 * 1024 * 1024;
 
 function hours(name: string, fallback: number): number {
@@ -165,7 +166,7 @@ export async function withResultCache<T>(opts: {
 
 // ---------- What counts as a complete result ----------
 
-const INCOMPLETE = /timed out|failed for this check|could not be reached|AI visual inspection was unavailable/i;
+const INCOMPLETE = /timed out|failed for this check|could not be reached|AI visual inspection was unavailable|text in the image could not be read/i;
 
 export function isCompleteForensics(m: any): boolean {
   if (!m) return false;
