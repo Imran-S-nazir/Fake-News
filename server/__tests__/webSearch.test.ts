@@ -2,6 +2,8 @@ import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 for (const k of ['GEMINI_API_KEY', 'GOOGLE_FACTCHECK_KEY', 'TAVILY_API_KEY', 'BRAVE_SEARCH_API_KEY', 'GEMINI_SEARCH_GROUNDING']) delete process.env[k];
+// The extra fact-checker search has its own tests (factCheckers.test.ts); these cover the base providers
+process.env.INDIA_FACTCHECK_SEARCH = 'off';
 process.env.WEB_SEARCH_TIMEOUT_MS = '300';
 process.env.GEMINI_TIMEOUT_MS = '500';
 process.env.GEMINI_TOTAL_TIMEOUT_MS = '1500';

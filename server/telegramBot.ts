@@ -19,6 +19,12 @@ import { SUPPORTED_LANGUAGES } from '../src/data/knowledgeBase';
 const API = 'https://api.telegram.org';
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const MAX_CONCURRENT = 3;
+/** A check that runs longer than this is reported as timed out, so "Checking…" never stays forever. */
+const checkTimeoutMs = () => {
+  const v = Number(process.env.TELEGRAM_CHECK_TIMEOUT_MS);
+  return Number.isFinite(v) && v > 0 ? v : 180_000;
+};
+class CheckTimeoutError extends Error {}
 const HOUR = 3600_000;
 
 const token = () => process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
@@ -254,6 +260,10 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
   }
   lastRequest.set(chatId, req);
 
+  // Log what kind of check runs and how long it takes, never the message itself
+  const started = Date.now();
+  const tag = `${req.kind === 'media' ? req.mediaType : 'text'} check (chat …${String(chatId).slice(-4)})`;
+  console.log(`[Telegram] ${tag} started`);
   const status = await reply(chatId, replyTo, req.kind === 'media' ? '🔍 Checking… images and videos take 10–60 seconds.' : '🔍 Checking… this usually takes 10–30 seconds.').catch(() => undefined);
   tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
 
@@ -274,7 +284,14 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
       content = text;
       type = /^https?:\/\/\S+$/i.test(text) ? 'url' : 'social';
     }
-    const { result, cached } = await runVerification(content, type, language, claimContext, { fresh });
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(new CheckTimeoutError('check timed out')), checkTimeoutMs());
+    });
+    const { result, cached } = await Promise.race([runVerification(content, type, language, claimContext, { fresh }), deadline]).finally(
+      () => clearTimeout(timer),
+    );
+    console.log(`[Telegram] ${tag} done in ${((Date.now() - started) / 1000).toFixed(1)}s: ${result.verdict}${cached ? ' (reused)' : ''}`);
     if (cached) {
       refundUserSlot(userKey, at);
       if (mediaSlotAt !== undefined) refundMediaSlot(userKey, mediaSlotAt);
@@ -283,11 +300,16 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
     await edit(chatId, status, formatResult(result), replyTo);
   } catch (err: any) {
     const tooLarge = /too large/.test(String(err?.message));
-    if (!tooLarge) console.warn('[Telegram] check failed:', err?.message || err);
+    const timedOut = err instanceof CheckTimeoutError;
+    if (!tooLarge) console.warn(`[Telegram] ${tag} ${timedOut ? 'timed out' : 'failed'} after ${((Date.now() - started) / 1000).toFixed(1)}s:`, err?.message || err);
     await edit(
       chatId,
       status,
-      tooLarge ? '⚠️ That file is larger than 20 MB, which bots can download. Send a shorter or compressed version.' : '⚠️ Sorry, the check failed. Please try again in a moment.',
+      tooLarge
+        ? '⚠️ That file is larger than 20 MB, which bots can download. Send a shorter or compressed version.'
+        : timedOut
+          ? '⚠️ This check took too long (the AI or search services are slow right now). Send /recheck to try again.'
+          : '⚠️ Sorry, the check failed. Please try again in a moment.',
       replyTo
     );
   }
@@ -358,6 +380,20 @@ export async function handleUpdate(update: any): Promise<void> {
   if ('unsupported' in req) {
     await reply(chatId, replyTo, `ℹ️ ${req.unsupported}`);
     return;
+  }
+  if (req.kind === 'text') {
+    // People often send just the bot's @name, or one word: nothing to fact-check, so don't spend a check on it
+    const mention = botUsername ? new RegExp(`@${botUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi') : null;
+    const rest = (mention ? req.text!.replace(mention, ' ') : req.text!).replace(/\s+/g, ' ').trim();
+    if (!rest) {
+      await reply(chatId, undefined, HELP);
+      return;
+    }
+    if (!/^https?:\/\/\S+$/i.test(rest) && rest.split(' ').length < 2) {
+      await reply(chatId, replyTo, 'ℹ️ Send me the full claim or message to check, for example: <i>RBI is issuing a new ₹350 note</i>. You can also forward a message, a link, a photo or a video.');
+      return;
+    }
+    req.text = rest;
   }
   await runCheck(chatId, m.from, replyTo, req, false);
 }
@@ -440,6 +476,10 @@ async function pollLoop() {
       backoff = 1000;
       for (const u of json.result || []) {
         offset = Math.max(offset, u.update_id + 1);
+        // One line per incoming message (its kind only, never the content), so delivery problems can be told apart from check problems
+        const m = u.message;
+        const what = !m ? Object.keys(u).filter((k) => k !== 'update_id').join(',') || 'unknown' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : 'other';
+        console.log(`[Telegram] received ${what}${m?.chat ? ` (${m.chat.type} chat …${String(m.chat.id).slice(-4)})` : ''}`);
         enqueue(u);
       }
     } catch (err: any) {

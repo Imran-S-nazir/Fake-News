@@ -15,7 +15,7 @@ import { getDatabase } from './db';
  */
 
 // 2: images are now fact-checked on the text they contain
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 4;
 const MAX_VALUE_BYTES = 5 * 1024 * 1024;
 
 function hours(name: string, fallback: number): number {
@@ -50,7 +50,7 @@ export const hashMedia = (buffer: Buffer) => sha256(buffer);
  */
 export function configFingerprint(): string {
   const names = [
-    'GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_SEARCH_GROUNDING', 'GOOGLE_FACTCHECK_KEY', 'TAVILY_API_KEY', 'BRAVE_SEARCH_API_KEY',
+    'GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_SEARCH_GROUNDING', 'GOOGLE_FACTCHECK_KEY', 'TAVILY_API_KEY', 'BRAVE_SEARCH_API_KEY', 'INDIA_FACTCHECK_SEARCH',
     'SIGHTENGINE_API_USER', 'SIGHTENGINE_API_SECRET', 'HIVE_API_KEY', 'AI_CLASSIFIER_PROVIDER', 'GOOGLE_VISION_API_KEY',
     'TRUFOR_DIR', 'C2PA_TRUST_ANCHORS', 'IMAGE_AI_FAKE_THRESHOLD', 'IMAGE_AI_SUSPICIOUS_THRESHOLD', 'IMAGE_MANIPULATION_THRESHOLD',
     'IMAGE_MAX_CONFIDENCE', 'VIDEO_AI_FRAMES', 'VIDEO_DEEPFAKE_FRAMES',

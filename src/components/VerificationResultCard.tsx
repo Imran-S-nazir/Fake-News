@@ -19,7 +19,7 @@ import {
   BookmarkCheck,
   Share2,
 } from 'lucide-react';
-import { VerificationResult, Verdict, Confidence, SourceProfile } from '../types';
+import { VerificationResult, Verdict, Confidence, SourceProfile, EvidenceItem } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { CachedNotice } from './CachedNotice';
 import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
@@ -311,14 +311,17 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
                   {result.supporting_evidence.map((ev) => (
                     <div key={ev.id} className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-[#15803D]/20 text-xs space-y-1.5 shadow-sm">
                       <div className="flex items-center justify-between font-bold text-[#172033] dark:text-slate-200">
-                        <span>{ev.publisher}</span>
+                        <span className="flex items-center gap-1.5">
+                          {ev.publisher}
+                          {ev.factChecker && <FactCheckerBadge ev={ev} />}
+                        </span>
                         {ev.publishedDate && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#15803D]/10 text-[#15803D] font-mono">{ev.publishedDate}</span>
                         )}
                       </div>
                       <p className="text-[#334155] dark:text-slate-300 text-xs leading-snug">{ev.finding}</p>
                       <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                        <span className="text-[#64748B] font-medium" title="Source type as classified by the AI">{tierLabel(ev.sourceTier)}</span>
+                        <EvidenceSourceType ev={ev} />
                         <a
                           href={ev.url}
                           target="_blank"
@@ -349,14 +352,17 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
                   {result.contradicting_evidence.map((ev) => (
                     <div key={ev.id} className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-[#B91C1C]/20 text-xs space-y-1.5 shadow-sm">
                       <div className="flex items-center justify-between font-bold text-[#172033] dark:text-slate-200">
-                        <span>{ev.publisher}</span>
+                        <span className="flex items-center gap-1.5">
+                          {ev.publisher}
+                          {ev.factChecker && <FactCheckerBadge ev={ev} />}
+                        </span>
                         {ev.publishedDate && (
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-[#B91C1C]/10 text-[#B91C1C] font-mono">{ev.publishedDate}</span>
                         )}
                       </div>
                       <p className="text-[#334155] dark:text-slate-300 text-xs leading-snug">{ev.finding}</p>
                       <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                        <span className="text-[#64748B] font-medium" title="Source type as classified by the AI">{tierLabel(ev.sourceTier)}</span>
+                        <EvidenceSourceType ev={ev} />
                         <a
                           href={ev.url}
                           target="_blank"
@@ -577,3 +583,28 @@ function tierLabel(tier: string | undefined): string {
       return 'Source type not classified';
   }
 }
+
+/** Fact-checker evidence is recognised from TruthCheck's curated list (server/factCheckers.ts); other tiers come from the AI. */
+const EvidenceSourceType: React.FC<{ ev: EvidenceItem }> = ({ ev }) =>
+  ev.factChecker ? (
+    <span className="text-[#64748B] font-medium" title="Recognised from TruthCheck's list of fact-checkers and official sources">
+      {ev.factCheckerKind === 'official' ? 'Official statement' : 'Fact-check article'}
+    </span>
+  ) : (
+    <span className="text-[#64748B] font-medium" title="Source type as classified by the AI">
+      {tierLabel(ev.sourceTier)}
+    </span>
+  );
+
+const FactCheckerBadge: React.FC<{ ev: EvidenceItem }> = ({ ev }) => (
+  <span
+    className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0F766E]/10 text-[#0F766E] dark:text-teal-300 border border-[#0F766E]/20"
+    title={
+      ev.factCheckerKind === 'official'
+        ? `${ev.factChecker} is an official government source: it states the government's position, it is not an independent fact-check`
+        : `${ev.factChecker} is on TruthCheck's list of fact-checking organisations`
+    }
+  >
+    {ev.factCheckerKind === 'official' ? 'Official (Govt. of India)' : ev.factCheckerRegion === 'IN' ? 'Indian fact-checker' : 'Fact-checker'}
+  </span>
+);

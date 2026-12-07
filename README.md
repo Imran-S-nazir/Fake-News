@@ -155,6 +155,23 @@ People send or forward a claim, link, photo, screenshot or video to the bot and 
 - Privacy: messages sent to the bot go to Gemini and the configured checking services, and results are saved to
   history without a user account. `/start` tells users this.
 
+## Indian fact-checkers
+
+Most rumours that go viral in India have already been checked by an Indian fact-checker, so TruthCheck looks for those first.
+
+- **Extra search:** with a Tavily key, each check also runs a search limited to Indian fact-checking sites (Alt News, BOOM,
+  Factly, Vishvas News, Newschecker, Fact Crescendo, NewsMeter, YouTurn, DigitEye, South Check, THIP Media, AFP Fact Check)
+  and the Press Information Bureau. It uses one extra Tavily credit per check; `INDIA_FACTCHECK_SEARCH=off` turns it off.
+- **Order:** the AI reads published fact-checks (with ratings) first, then Indian fact-checker articles, then other
+  fact-checkers, then general news. It is told to confirm a fact-check is about the same claim and to note its date.
+- **Labels set by code, not the AI:** evidence from the list in `server/factCheckers.ts` is marked **Indian fact-checker**
+  or **Fact-checker** and gets the fact-check tier. Fact-check sections of news sites (India Today, Aaj Tak, The Quint
+  WebQoof, PTI, NewsMobile, Telugupost, Reuters) count only for URLs inside that section.
+- **PIB is labelled "Official (Govt. of India)"**, not as a fact-checker: it settles what the government announced or
+  denied, but it is not an independent check of the government's own conduct.
+- The list names organisations whose main work is fact-checking; it is not a reliability score. IFCN signatory status
+  changes over time and is not claimed.
+
 ## Result cache
 
 Identical checks reuse the earlier result (`server/resultCache.ts`, stored in the SQLite table `result_cache`):

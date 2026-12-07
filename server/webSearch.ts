@@ -6,13 +6,20 @@
  *  - Google Fact Check Tools API  (GOOGLE_FACTCHECK_KEY): published fact-checks. A Gemini / AI Studio key does NOT
  *    work here (Google answers 401 "API keys are not supported by this API"), so there is no fallback to it.
  *  - Tavily  (TAVILY_API_KEY)        or  Brave Search (BRAVE_SEARCH_API_KEY): general web/news results
+ *  - Fact-checker search (Tavily, restricted to Indian and international fact-checking sites; see factCheckers.ts).
+ *    Runs alongside the general search when Tavily is configured; INDIA_FACTCHECK_SEARCH=off turns it off.
+ *
+ * Results from known fact-checking organisations are tagged (factChecker) and placed first: published fact-checks,
+ * then fact-checker articles, then general results.
  *
  * Every result has a real URL returned by the provider; nothing is invented. A provider that fails is
  * skipped; one that reports a quota/auth error is paused for a while so users don't wait on it each time.
  */
 
 export type WebEvidenceKind = 'fact-check' | 'web';
-export type SearchProvider = 'google-factcheck' | 'tavily' | 'brave';
+import { factCheckerSearchEnabled, matchFactChecker, searchableFactCheckerDomains } from './factCheckers';
+
+export type SearchProvider = 'google-factcheck' | 'tavily' | 'brave' | 'fact-checkers';
 
 export interface WebEvidence {
   kind: WebEvidenceKind;
@@ -24,6 +31,12 @@ export interface WebEvidence {
   publishedDate?: string;
   /** Publisher's own rating, for fact-checks (e.g. "False"). */
   rating?: string;
+  /** Name of the known fact-checking organisation that published it (factCheckers.ts), set by code. */
+  factChecker?: string;
+  /** 'IN' when that organisation is an Indian fact-checker. */
+  factCheckerRegion?: 'IN' | 'global';
+  /** 'official' for government sources (PIB), which are not fact-checking newsrooms. */
+  factCheckerKind?: 'official';
 }
 
 export interface WebSearchOutcome {
@@ -44,6 +57,8 @@ function envMs(name: string, fallback: number): number {
 const searchTimeoutMs = () => envMs('WEB_SEARCH_TIMEOUT_MS', 8_000);
 
 const pausedUntil = new Map<SearchProvider, number>();
+/** The fact-checker search runs on the Tavily key, so a Tavily quota/auth pause applies to both. */
+const pauseKey = (p: SearchProvider): SearchProvider => (p === 'fact-checkers' ? 'tavily' : p);
 /** Test hook. */
 export function resetSearchPausesForTesting() {
   pausedUntil.clear();
@@ -182,6 +197,26 @@ async function searchTavily(query: string, max: number): Promise<WebEvidence[]> 
   return parseTavilyResults(data).slice(0, max);
 }
 
+/** Tavily restricted to fact-checking sites: finds existing debunks the general search often ranks below news. */
+async function searchFactCheckerSites(query: string, max: number): Promise<WebEvidence[]> {
+  const data = await getJson('https://api.tavily.com/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key('TAVILY_API_KEY')}` },
+    body: JSON.stringify({
+      query,
+      max_results: max,
+      search_depth: 'basic',
+      include_answer: false,
+      include_domains: searchableFactCheckerDomains(),
+    }),
+  });
+  // Tavily treats include_domains as a preference in some modes; keep only real fact-checker pages
+  return parseTavilyResults(data)
+    .filter((r) => matchFactChecker(r.url))
+    .map((r) => ({ ...r, provider: 'fact-checkers' as const }))
+    .slice(0, max);
+}
+
 async function searchBrave(query: string, max: number): Promise<WebEvidence[]> {
   const params = new URLSearchParams({ q: query, count: String(max) });
   const data = await getJson(`https://api.search.brave.com/res/v1/web/search?${params}`, {
@@ -201,6 +236,7 @@ export function configuredSearchProviders(): SearchProvider[] {
   if (factCheckConfigured()) list.push('google-factcheck');
   if (key('TAVILY_API_KEY')) list.push('tavily');
   else if (key('BRAVE_SEARCH_API_KEY')) list.push('brave');
+  if (key('TAVILY_API_KEY') && factCheckerSearchEnabled()) list.push('fact-checkers');
   return list;
 }
 
@@ -208,7 +244,42 @@ const RUNNERS: Record<SearchProvider, (q: string, max: number) => Promise<WebEvi
   'google-factcheck': searchFactCheck,
   tavily: searchTavily,
   brave: searchBrave,
+  'fact-checkers': searchFactCheckerSites,
 };
+
+/** URL identity for de-duplication: ignores protocol, www., a trailing slash and the #fragment. */
+export function dedupeKey(url: string): string {
+  try {
+    const u = new URL(url);
+    return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+  } catch {
+    return url;
+  }
+}
+
+/** Tags results from known fact-checkers and names the organisation instead of the bare hostname. */
+export function tagFactCheckers(r: WebEvidence): WebEvidence {
+  const org = matchFactChecker(r.url);
+  if (!org) return r;
+  const bareHost = !r.publisher || /^[\w.-]+\.[a-z]{2,}$/i.test(r.publisher);
+  return {
+    ...r,
+    factChecker: org.name,
+    factCheckerRegion: org.region,
+    ...(org.kind ? { factCheckerKind: org.kind } : {}),
+    publisher: bareHost ? org.name : r.publisher,
+  };
+}
+
+/** Published fact-checks (with ratings) first, then Indian fact-checker articles, other fact-checkers, then general results. */
+export function rankEvidence(results: WebEvidence[]): WebEvidence[] {
+  const rank = (r: WebEvidence) =>
+    r.kind === 'fact-check' ? 0 : r.factCheckerRegion === 'IN' ? 1 : r.factChecker ? 2 : 3;
+  return results
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+    .map((x) => x.r);
+}
 
 /** Searches all configured providers in parallel. Never throws; returns whatever succeeded. */
 export async function searchWebEvidence(query: string, { maxPerProvider = 5 } = {}): Promise<WebSearchOutcome> {
@@ -219,14 +290,14 @@ export async function searchWebEvidence(query: string, { maxPerProvider = 5 } = 
   const providers = configuredSearchProviders();
   const settled = await Promise.all(
     providers.map(async (p) => {
-      if ((pausedUntil.get(p) || 0) > Date.now()) return { p, ok: false as const };
+      if ((pausedUntil.get(pauseKey(p)) || 0) > Date.now()) return { p, ok: false as const };
       try {
         return { p, ok: true as const, results: await RUNNERS[p](q, maxPerProvider) };
       } catch (err: any) {
         const status = err instanceof ProviderHttpError ? err.status : undefined;
         // Bad key, API not enabled, or quota used up: retrying every request only adds delay.
         if (status === 401 || status === 403 || status === 429 || status === 432) {
-          pausedUntil.set(p, Date.now() + envMs('WEB_SEARCH_PAUSE_MS', 15 * 60_000));
+          pausedUntil.set(pauseKey(p), Date.now() + envMs('WEB_SEARCH_PAUSE_MS', 15 * 60_000));
         }
         console.warn(`[WebSearch] ${p} failed: ${err?.name === 'TimeoutError' ? 'timed out' : String(err?.message || err).slice(0, 250)}`);
         return { p, ok: false as const };
@@ -234,6 +305,8 @@ export async function searchWebEvidence(query: string, { maxPerProvider = 5 } = 
     })
   );
 
+  // The same article often comes back from two providers with a slightly different URL (www, trailing slash, #fragment);
+  // the first copy wins, and published fact-checks (with their rating) are listed first
   const seen = new Set<string>();
   for (const s of settled) {
     if (!s.ok) {
@@ -242,11 +315,13 @@ export async function searchWebEvidence(query: string, { maxPerProvider = 5 } = 
     }
     outcome.providers.push(s.p);
     for (const r of s.results) {
-      if (seen.has(r.url)) continue;
-      seen.add(r.url);
-      outcome.results.push(r);
+      const k = dedupeKey(r.url);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      outcome.results.push(tagFactCheckers(r));
     }
   }
+  outcome.results = rankEvidence(outcome.results);
   return outcome;
 }
 
@@ -254,4 +329,5 @@ export const PROVIDER_LABELS: Record<SearchProvider, string> = {
   'google-factcheck': 'Google Fact Check Tools',
   tavily: 'Tavily web search',
   brave: 'Brave web search',
+  'fact-checkers': 'fact-checker site search (Tavily)',
 };

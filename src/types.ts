@@ -50,6 +50,12 @@ export interface EvidenceItem {
   stance: EvidenceStance;
   sourceTier: SourceTier;
   credibilityScore: number; // 0 - 100
+  /** Set by code when the URL belongs to a known fact-checking organisation (server/factCheckers.ts). */
+  factChecker?: string;
+  /** 'IN' for Indian fact-checkers. */
+  factCheckerRegion?: 'IN' | 'global';
+  /** 'official' for government sources (PIB): official statements, not independent fact-checks. */
+  factCheckerKind?: 'official';
 }
 
 export interface SourceAssessment {

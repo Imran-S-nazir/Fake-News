@@ -248,3 +248,51 @@ describe('parsing and formatting', () => {
     process.env.TELEGRAM_BOT_TOKEN = TOKEN;
   });
 });
+
+describe('stuck checks', () => {
+  test('a check that runs past TELEGRAM_CHECK_TIMEOUT_MS replaces "Checking…" with a timeout message', async () => {
+    process.env.TELEGRAM_CHECK_TIMEOUT_MS = '200';
+    // Gemini never answers; its own limits are set short so the background call ends soon after the test
+    process.env.GEMINI_TIMEOUT_MS = '600';
+    process.env.GEMINI_TOTAL_TIMEOUT_MS = '900';
+    setGeminiClientForTesting({ models: { generateContent: () => new Promise(() => {}) } } as any);
+    try {
+      const started = Date.now();
+      await bot.handleUpdate(msg({ text: 'A claim the AI never answers about' }));
+      assert.ok(Date.now() - started < 600, 'the bot answers at the deadline, not when Gemini gives up');
+      assert.match(sent()[0].body.text, /Checking/);
+      assert.match(lastAnswer(), /took too long.*\/recheck/s);
+      assert.equal(getVerifications(50, null).filter((v: any) => /never answers/.test(v.input_content)).length, 0, 'nothing saved');
+    } finally {
+      delete process.env.TELEGRAM_CHECK_TIMEOUT_MS;
+      delete process.env.GEMINI_TIMEOUT_MS;
+      delete process.env.GEMINI_TOTAL_TIMEOUT_MS;
+      await new Promise((r) => setTimeout(r, 1000)); // let the abandoned Gemini call finish before the next test
+    }
+  });
+});
+
+describe('nothing to check', () => {
+  test('just the bot @name shows the help instead of running a check', async () => {
+    await bot.handleUpdate(msg({ text: '@TruthCheckTestBot' }));
+    assert.equal(geminiCalls, 0);
+    assert.match(sent()[0].body.text, /Send or forward me a claim/);
+  });
+
+  test('a single word asks for the full claim; two words are checked', async () => {
+    await bot.handleUpdate(msg({ text: 'hello' }));
+    assert.equal(geminiCalls, 0);
+    assert.match(sent()[0].body.text, /Send me the full claim/);
+    await bot.handleUpdate(msg({ text: 'Modi died' }));
+    assert.equal(geminiCalls, 1);
+  });
+
+  test('the bot mention is removed from a real claim before checking; a lone link is still checked', async () => {
+    await bot.handleUpdate(msg({ text: '@TruthCheckTestBot Penguins signed a lunar treaty' }));
+    assert.match(prompts.at(-1)!, /"""Penguins signed a lunar treaty"""/);
+    assert.doesNotMatch(prompts.at(-1)!, /@TruthCheckTestBot/);
+    tgCalls = [];
+    await bot.handleUpdate(msg({ text: 'https://example.invalid/story' }));
+    assert.doesNotMatch(sent()[0]?.body.text || '', /full claim/);
+  });
+});
