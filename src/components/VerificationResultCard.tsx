@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   XCircle,
@@ -17,6 +17,7 @@ import {
   BookOpen,
   Bookmark,
   BookmarkCheck,
+  Share2,
 } from 'lucide-react';
 import { VerificationResult, Verdict, Confidence, SourceProfile } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
@@ -25,6 +26,8 @@ import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
 import { SourceDetailModal } from './SourceDetailModal';
 import { useBookmarks } from '../context/BookmarksContext';
+import { ShareResultDialog } from './ShareResultDialog';
+import { buildShareCardModel, buildShareText } from '../utils/shareCard';
 
 interface VerificationResultCardProps {
   result: VerificationResult;
@@ -39,6 +42,8 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
   onRecheck,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const shareModel = useMemo(() => (sharing ? buildShareCardModel(result) : null), [sharing, result]);
   const [selectedSourceAudit, setSelectedSourceAudit] = useState<SourceProfile | null>(null);
 
   const getVerdictStyle = (verdict: Verdict) => {
@@ -120,11 +125,7 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
   const VerdictIcon = style.icon;
 
   const handleCopySummary = () => {
-    const text = `TruthCheck Verification Report
-Verdict: ${result.verdict} (Confidence Level: ${result.confidence})
-Claim: "${result.claim}"
-Verification Summary: ${result.summary}
-Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(', ')}`;
+    const text = buildShareText(result);
     navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -145,6 +146,8 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
       id={`verification-result-${result.id}`}
       className="bg-white dark:bg-[#1E293B] rounded-2xl overflow-hidden border border-[#E2E5E9] dark:border-slate-800 shadow-sm transition-all font-sans"
     >
+      {shareModel && <ShareResultDialog model={shareModel} id={result.id} onClose={() => setSharing(false)} />}
+
       {result.cachedFrom && (
         <div className="px-6 pt-4">
           <CachedNotice cachedFrom={result.cachedFrom} onRecheck={onRecheck} />
@@ -196,7 +199,7 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
           </div>
 
           {/* Action Toolbar */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleToggleBookmark}
               disabled={bookmarkBusy}
@@ -205,6 +208,15 @@ Sources Reviewed: ${result.sources.map((s) => `${s.publisher} (${s.url})`).join(
             >
               {isBookmarked ? <BookmarkCheck className="w-3.5 h-3.5 text-[#0F766E]" /> : <Bookmark className="w-3.5 h-3.5 text-[#64748B]" />}
               <span>{bookmarkError ? 'Retry' : isBookmarked ? 'Saved' : 'Save'}</span>
+            </button>
+
+            <button
+              onClick={() => setSharing(true)}
+              className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white border border-[#0F766E] text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+              title="Make a shareable card for WhatsApp and other chats"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
             </button>
 
             <button

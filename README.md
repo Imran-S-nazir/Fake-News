@@ -9,6 +9,9 @@ Gemini for claim analysis and vision, and a Python (OpenCV + PyWavelets) worker 
 - **Media forensics**: image noise-level analysis (not camera identification), Error Level Analysis heatmap, EXIF metadata, video frame anomalies, and AI visual inspection
 - **Multilingual** checks (English, Hindi, Hinglish, Bengali, Tamil, Telugu, Marathi), with answers in the chosen language
 - **Social post scanner** and a **WhatsApp-style verification bot** (text, image attachments, voice input)
+- **Shareable result card**: the **Share** button on a verification result or a Media Forensics report makes an image card (verdict, claim or checked image, short
+  reason, top sources or the signals that ran, an honest caveat) plus WhatsApp-formatted text, made in the browser (nothing uploaded). Share it through the
+  system share sheet, copy the image (paste into WhatsApp Web with Ctrl+V), download it, or send the text on WhatsApp
 - **Voice input** through the browser's speech recognition (Chrome / Edge)
 - **Accounts**, per-user **history** and **bookmarks** stored in SQLite (`truthcheck.db`)
 - **Source intelligence**: publisher reliability metrics, recent articles (NewsAPI) and Google Fact Check lookups

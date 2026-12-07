@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Tv,
   ImageIcon,
@@ -17,11 +17,14 @@ import {
   Cpu,
   Activity,
   ScanSearch,
+  Share2,
 } from 'lucide-react';
 import { MediaForensicsReport } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { analyzeMedia, fileToDataUrl } from '../services/apiClient';
 import { CachedNotice } from './CachedNotice';
+import { ShareResultDialog } from './ShareResultDialog';
+import { buildForensicsShareModel } from '../utils/shareCard';
 
 export const MediaForensicsView: React.FC = () => {
   const [mediaUrl, setMediaUrl] = useState(
@@ -34,6 +37,12 @@ export const MediaForensicsView: React.FC = () => {
   const [viewMode, setViewMode] = useState<'original' | 'ela' | 'noise' | 'trufor'>('original');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [uploadedName, setUploadedName] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  // The card shows the analysed file (lastAnalysis), not whatever is in the URL box now
+  const shareModel = useMemo(
+    () => (sharing && report ? buildForensicsShareModel(report, lastAnalysis?.url) : null),
+    [sharing, report, lastAnalysis],
+  );
 
   const sampleMediaFiles = [
     {
@@ -67,6 +76,7 @@ export const MediaForensicsView: React.FC = () => {
     setIsAnalyzing(true);
     setErrorMessage(null);
     setReport(null);
+    setSharing(false);
     try {
       const data = await analyzeMedia(targetUrl, targetType, { fresh });
       setReport(data);
@@ -128,6 +138,7 @@ export const MediaForensicsView: React.FC = () => {
 
   return (
     <div id="media-forensics-page" className="max-w-6xl mx-auto space-y-8 py-4 font-sans">
+      {shareModel && <ShareResultDialog model={shareModel} onClose={() => setSharing(false)} />}
       {/* Title & Introduction */}
       <div className="text-center space-y-2">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#0F766E]/10 border border-[#0F766E]/20 text-[#0F766E] text-xs font-semibold">
@@ -375,9 +386,21 @@ export const MediaForensicsView: React.FC = () => {
           <div className="bg-white dark:bg-[#1E293B] rounded-2xl p-5 border border-[#E2E5E9] dark:border-slate-800 space-y-4 shadow-sm">
             {/* Assessment Verdict Header */}
             <div>
-              <span className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider block mb-1.5">
-                Forensic Assessment
-              </span>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider block">
+                  Forensic Assessment
+                </span>
+                {report && !isAnalyzing && (
+                  <button
+                    onClick={() => setSharing(true)}
+                    className="px-3 py-1.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+                    title="Make a shareable card for WhatsApp and other chats"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>Share</span>
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-2.5">
                 <div
                   className={`p-2.5 rounded-xl border ${
