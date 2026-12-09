@@ -1,13 +1,21 @@
-import { DatabaseSync } from 'node:sqlite';
+import { createClient, type Client, type InArgs, type Row } from '@libsql/client';
 import path from 'path';
-import fs from 'fs';
 import { LEGACY_DEMO_VERIFICATION_IDS } from '../src/data/knowledgeBase';
 import type { VerdictBreakdown, VerificationStats } from '../src/types';
 import { verdictBucket } from './verdictBuckets';
 import type { StoredResult } from './sourceUsage';
 
-// TRUTHCHECK_DB_PATH lets tests (or deployments) point at a different database file.
-const DB_PATH = process.env.TRUTHCHECK_DB_PATH || path.join(process.cwd(), 'truthcheck.db');
+/**
+ * Storage: a hosted Turso (libSQL) database when TURSO_DATABASE_URL is set, otherwise a local SQLite file
+ * (TRUTHCHECK_DB_PATH, default ./truthcheck.db). Both use the same SQL. Free hosting such as Render's free plan wipes
+ * local files on every restart, so a public deployment uses Turso.
+ */
+export function databaseTarget(): { url: string; storage: 'turso' | 'file' } {
+  const remote = process.env.TURSO_DATABASE_URL?.trim();
+  if (remote) return { url: remote, storage: 'turso' };
+  const file = process.env.TRUTHCHECK_DB_PATH || path.join(process.cwd(), 'truthcheck.db');
+  return { url: 'file:' + path.resolve(file).replace(/\\/g, '/'), storage: 'file' };
+}
 
 export interface UserRow {
   id: string;
@@ -41,39 +49,54 @@ export interface BookmarkRow {
   created_at: string;
 }
 
-let dbInstance: DatabaseSync | null = null;
+let ready: Promise<Client> | null = null;
+
+/** The database client, created and migrated on first use. */
+export function getDatabase(): Promise<Client> {
+  if (!ready) {
+    ready = (async () => {
+      const client = createClient({ url: databaseTarget().url, authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined });
+      await initDatabase(client);
+      return client;
+    })().catch((err) => {
+      ready = null; // let the next call try again (e.g. Turso briefly unreachable at startup)
+      throw err;
+    });
+  }
+  return ready;
+}
+
+async function run(sql: string, args: InArgs = []) {
+  return (await getDatabase()).execute({ sql, args });
+}
+async function first<T = Row>(sql: string, args: InArgs = []): Promise<T | undefined> {
+  return (await run(sql, args)).rows[0] as T | undefined;
+}
+async function all<T = Row>(sql: string, args: InArgs = []): Promise<T[]> {
+  return (await run(sql, args)).rows as unknown as T[];
+}
 
 /**
- * For /api/health: proves the database can be read and written. persistentPath is true when TRUTHCHECK_DB_PATH is set
- * (in production it should point to a persistent disk, otherwise accounts and history are lost on every redeploy).
- * The file path itself is not exposed.
+ * For /api/health: proves the database can be read and written. persistentPath is true when the data survives
+ * restarts: a Turso database, or a file path set explicitly (a persistent disk). Neither URL nor path is exposed.
  */
-export function databaseHealth(): { ok: boolean; writable: boolean; persistentPath: boolean; users?: number; error?: string } {
-  const persistentPath = !!process.env.TRUTHCHECK_DB_PATH;
+export async function databaseHealth(): Promise<{ ok: boolean; writable: boolean; storage: 'turso' | 'file'; persistentPath: boolean; users?: number; error?: string }> {
+  const { storage } = databaseTarget();
+  const persistentPath = storage === 'turso' || !!process.env.TRUTHCHECK_DB_PATH;
   try {
-    const db = getDatabase();
-    const users = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
-    db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+    const row = await first<{ n: number }>('SELECT COUNT(*) AS n FROM users');
+    await run('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [
       'last_health_check',
       new Date().toISOString(),
-    );
-    return { ok: true, writable: true, persistentPath, users };
+    ]);
+    return { ok: true, writable: true, storage, persistentPath, users: Number(row?.n ?? 0) };
   } catch (err: any) {
-    return { ok: false, writable: false, persistentPath, error: String(err?.message || err).slice(0, 200) };
+    return { ok: false, writable: false, storage, persistentPath, error: String(err?.message || err).slice(0, 200) };
   }
 }
 
-export function getDatabase(): DatabaseSync {
-  if (!dbInstance) {
-    dbInstance = new DatabaseSync(DB_PATH);
-    initDatabase(dbInstance);
-  }
-  return dbInstance;
-}
-
-function initDatabase(db: DatabaseSync) {
-  // 1. Create Users Table
-  db.exec(`
+async function initDatabase(db: Client) {
+  await db.executeMultiple(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -83,10 +106,6 @@ function initDatabase(db: DatabaseSync) {
       avatar_url TEXT,
       created_at TEXT NOT NULL
     );
-  `);
-
-  // 2. Create Verifications Table
-  db.exec(`
     CREATE TABLE IF NOT EXISTS verifications (
       id TEXT PRIMARY KEY,
       user_id TEXT,
@@ -101,10 +120,6 @@ function initDatabase(db: DatabaseSync) {
       created_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     );
-  `);
-
-  // 3. Create Bookmarks Table
-  db.exec(`
     CREATE TABLE IF NOT EXISTS bookmarks (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -115,82 +130,65 @@ function initDatabase(db: DatabaseSync) {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (verification_id) REFERENCES verifications(id) ON DELETE CASCADE
     );
-  `);
-
-  // 4. Server settings (e.g. the generated login-token secret)
-  db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
-  `);
-
-  // 5. Create Indexes
-  db.exec(`
+    CREATE TABLE IF NOT EXISTS result_cache (
+      key TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      hits INTEGER NOT NULL DEFAULT 0
+    );
     CREATE INDEX IF NOT EXISTS idx_verifications_user_id ON verifications(user_id);
     CREATE INDEX IF NOT EXISTS idx_verifications_created_at ON verifications(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bookmarks_user_id ON bookmarks(user_id);
+    CREATE INDEX IF NOT EXISTS idx_result_cache_expires ON result_cache(expires_at);
   `);
 
-  // SQLite foreign keys are not enabled on this connection (enabling them would make INSERT OR REPLACE
-  // cascade-delete bookmarks and reject saves for unknown users), so referential cleanup is done in code.
-  // Remove bookmarks whose verification no longer exists; they are invisible and cannot be restored.
-  db.prepare('DELETE FROM bookmarks WHERE verification_id NOT IN (SELECT id FROM verifications)').run();
+  // Foreign keys are not enforced (enabling them would make upserts cascade-delete bookmarks and reject saves for
+  // unknown users), so referential cleanup is done in code. Remove bookmarks whose verification no longer exists.
+  await db.execute('DELETE FROM bookmarks WHERE verification_id NOT IN (SELECT id FROM verifications)');
 
   // Older versions seeded 8 demo verifications with invented evidence and URLs. Remove any that remain
   // (only owner-less rows with those exact IDs), plus bookmarks pointing at them.
   const legacy = LEGACY_DEMO_VERIFICATION_IDS;
   const marks = legacy.map(() => '?').join(',');
-  db.prepare(`DELETE FROM bookmarks WHERE verification_id IN (${marks})`).run(...legacy);
-  const removed = db.prepare(`DELETE FROM verifications WHERE user_id IS NULL AND id IN (${marks})`).run(...legacy);
-  if (Number(removed.changes) > 0) {
-    console.log(`[DB] Removed ${removed.changes} legacy demo verification(s) that contained invented evidence.`);
+  await db.execute({ sql: `DELETE FROM bookmarks WHERE verification_id IN (${marks})`, args: legacy });
+  const removed = await db.execute({ sql: `DELETE FROM verifications WHERE user_id IS NULL AND id IN (${marks})`, args: legacy });
+  if (removed.rowsAffected > 0) {
+    console.log(`[DB] Removed ${removed.rowsAffected} legacy demo verification(s) that contained invented evidence.`);
   }
 }
 
 // User Helpers
-export function findUserByEmail(email: string): UserRow | undefined {
-  const db = getDatabase();
-  const row = db.prepare('SELECT * FROM users WHERE LOWER(email) = LOWER(?)').get(email) as unknown as UserRow | undefined;
-  return row;
+export async function findUserByEmail(email: string): Promise<UserRow | undefined> {
+  return first<UserRow>('SELECT * FROM users WHERE LOWER(email) = LOWER(?)', [email]);
 }
 
-export function findUserById(id: string): UserRow | undefined {
-  const db = getDatabase();
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as UserRow | undefined;
-  return row;
+export async function findUserById(id: string): Promise<UserRow | undefined> {
+  return first<UserRow>('SELECT * FROM users WHERE id = ?', [id]);
 }
 
-export function createUser(user: UserRow): void {
-  const db = getDatabase();
-  db.prepare(`
-    INSERT INTO users (id, name, email, password_hash, role, avatar_url, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(user.id, user.name, user.email, user.password_hash, user.role, user.avatar_url || null, user.created_at);
+export async function createUser(user: UserRow): Promise<void> {
+  await run(
+    `INSERT INTO users (id, name, email, password_hash, role, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [user.id, user.name, user.email, user.password_hash, user.role, user.avatar_url || null, user.created_at],
+  );
 }
 
 // Verification Helpers
-export function saveVerification(row: VerificationRow): void {
-  const db = getDatabase();
-  db.prepare(`
-    INSERT INTO verifications (id, user_id, input_type, input_content, language, verdict, confidence, claim, summary, result_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      user_id = excluded.user_id, input_type = excluded.input_type, input_content = excluded.input_content,
-      language = excluded.language, verdict = excluded.verdict, confidence = excluded.confidence, claim = excluded.claim,
-      summary = excluded.summary, result_json = excluded.result_json, created_at = excluded.created_at
-  `).run(
-    row.id,
-    row.user_id || null,
-    row.input_type,
-    row.input_content,
-    row.language,
-    row.verdict,
-    row.confidence,
-    row.claim,
-    row.summary,
-    row.result_json,
-    row.created_at
+export async function saveVerification(row: VerificationRow): Promise<void> {
+  await run(
+    `INSERT INTO verifications (id, user_id, input_type, input_content, language, verdict, confidence, claim, summary, result_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       user_id = excluded.user_id, input_type = excluded.input_type, input_content = excluded.input_content,
+       language = excluded.language, verdict = excluded.verdict, confidence = excluded.confidence, claim = excluded.claim,
+       summary = excluded.summary, result_json = excluded.result_json, created_at = excluded.created_at`,
+    [row.id, row.user_id || null, row.input_type, row.input_content, row.language, row.verdict, row.confidence, row.claim, row.summary, row.result_json, row.created_at],
   );
 }
 
@@ -198,30 +196,18 @@ export function saveVerification(row: VerificationRow): void {
  * Returns a stored setting, creating it with `create()` the first time. INSERT OR IGNORE keeps the first value
  * if two processes race, so every process ends up with the same one.
  */
-export function getOrCreateSetting(key: string, create: () => string): string {
-  const db = getDatabase();
-  db.prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)').run(key, create());
-  return (db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string }).value;
+export async function getOrCreateSetting(key: string, create: () => string): Promise<string> {
+  await run('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)', [key, create()]);
+  return String((await first<{ value: string }>('SELECT value FROM app_settings WHERE key = ?', [key]))!.value);
 }
 
 // There are no public verification records. Owner-less rows are anonymous checks: they are kept only for
 // platform statistics and are readable by nobody.
 
-export function getVerifications(limit: number = 50, userId?: string | null): any[] {
-  const db = getDatabase();
-  let rows: any[];
-  if (userId) {
-    rows = db.prepare(`
-      SELECT * FROM verifications
-      WHERE user_id = ?
-      ORDER BY created_at DESC
-      LIMIT ?
-    `).all(userId, limit);
-  } else {
-    // Signed-out callers have no history, and must never see other people's anonymous checks
-    rows = [];
-  }
-
+export async function getVerifications(limit: number = 50, userId?: string | null): Promise<any[]> {
+  // Signed-out callers have no history, and must never see other people's anonymous checks
+  if (!userId) return [];
+  const rows = await all<any>(`SELECT * FROM verifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`, [userId, limit]);
   return rows.map((r: any) => {
     try {
       return parseStoredResult(r.result_json);
@@ -241,45 +227,42 @@ export function getVerifications(limit: number = 50, userId?: string | null): an
   });
 }
 
-export function getVerificationById(id: string): any | null {
-  const db = getDatabase();
-  const row = db.prepare('SELECT * FROM verifications WHERE id = ?').get(id) as any;
+export async function getVerificationById(id: string): Promise<any | null> {
+  const row = await first<any>('SELECT * FROM verifications WHERE id = ?', [id]);
   if (!row) return null;
   try {
     return parseStoredResult(row.result_json);
   } catch {
-    return row;
+    return { ...row };
   }
 }
 
-/** Returns the owning user id (null for public records), or undefined when the record does not exist. */
-export function getVerificationOwner(id: string): string | null | undefined {
-  const db = getDatabase();
-  const row = db.prepare('SELECT user_id FROM verifications WHERE id = ?').get(id) as { user_id: string | null } | undefined;
-  return row ? row.user_id : undefined;
+/** Returns the owning user id (null for anonymous records), or undefined when the record does not exist. */
+export async function getVerificationOwner(id: string): Promise<string | null | undefined> {
+  const row = await first<{ user_id: string | null }>('SELECT user_id FROM verifications WHERE id = ?', [id]);
+  return row ? (row.user_id ?? null) : undefined;
 }
 
 /** True when the caller may read/bookmark the verification: only its signed-in owner. Anonymous checks belong to nobody. */
-export function canUserAccessVerification(id: string, userId?: string | null): boolean {
-  const owner = getVerificationOwner(id);
-  return !!userId && !!owner && owner === userId;
+export async function canUserAccessVerification(id: string, userId?: string | null): Promise<boolean> {
+  if (!userId) return false;
+  const owner = await getVerificationOwner(id);
+  return !!owner && owner === userId;
 }
 
-export function deleteVerificationById(id: string): boolean {
-  const db = getDatabase();
-  db.prepare('DELETE FROM bookmarks WHERE verification_id = ?').run(id);
-  const res = db.prepare('DELETE FROM verifications WHERE id = ?').run(id);
-  return Number(res.changes) > 0;
+export async function deleteVerificationById(id: string): Promise<boolean> {
+  await run('DELETE FROM bookmarks WHERE verification_id = ?', [id]);
+  const res = await run('DELETE FROM verifications WHERE id = ?', [id]);
+  return res.rowsAffected > 0;
 }
 
-export function clearAllVerifications(userId?: string | null): boolean {
-  const db = getDatabase();
+export async function clearAllVerifications(userId?: string | null): Promise<boolean> {
   if (userId) {
-    db.prepare('DELETE FROM bookmarks WHERE verification_id IN (SELECT id FROM verifications WHERE user_id = ?)').run(userId);
-    db.prepare('DELETE FROM verifications WHERE user_id = ?').run(userId);
+    await run('DELETE FROM bookmarks WHERE verification_id IN (SELECT id FROM verifications WHERE user_id = ?)', [userId]);
+    await run('DELETE FROM verifications WHERE user_id = ?', [userId]);
   } else {
-    db.prepare('DELETE FROM bookmarks').run();
-    db.prepare('DELETE FROM verifications').run();
+    await run('DELETE FROM bookmarks');
+    await run('DELETE FROM verifications');
   }
   return true;
 }
@@ -288,13 +271,9 @@ export function clearAllVerifications(userId?: string | null): boolean {
 const emptyBreakdown = (): VerdictBreakdown => ({ verified: 0, false: 0, misleading: 0, unverified: 0 });
 
 /** Platform-wide verdict counts from saved verifications (legacy demo records are deleted at startup). */
-export function getVerificationStats(now: Date = new Date()): VerificationStats {
-  const db = getDatabase();
-
+export async function getVerificationStats(now: Date = new Date()): Promise<VerificationStats> {
   const totals = { ...emptyBreakdown(), total: 0 };
-  const totalRows = db
-    .prepare(`SELECT verdict, COUNT(*) AS count FROM verifications GROUP BY verdict`)
-    .all() as Array<{ verdict: string; count: number }>;
+  const totalRows = await all<{ verdict: string; count: number }>(`SELECT verdict, COUNT(*) AS count FROM verifications GROUP BY verdict`);
   for (const r of totalRows) {
     const count = Number(r.count);
     totals.total += count;
@@ -312,12 +291,11 @@ export function getVerificationStats(now: Date = new Date()): VerificationStats 
     });
   }
   const byMonth = new Map(months.map((m) => [m.month, m]));
-  const monthRows = db
-    .prepare(
-      `SELECT substr(created_at, 1, 7) AS month, verdict, COUNT(*) AS count FROM verifications
-       WHERE created_at >= ? GROUP BY month, verdict`
-    )
-    .all(`${months[0].month}-01`) as Array<{ month: string; verdict: string; count: number }>;
+  const monthRows = await all<{ month: string; verdict: string; count: number }>(
+    `SELECT substr(created_at, 1, 7) AS month, verdict, COUNT(*) AS count FROM verifications
+     WHERE created_at >= ? GROUP BY month, verdict`,
+    [`${months[0].month}-01`],
+  );
   for (const r of monthRows) {
     const bucket = byMonth.get(r.month);
     if (bucket) bucket[verdictBucket(r.verdict)] += Number(r.count);
@@ -327,13 +305,8 @@ export function getVerificationStats(now: Date = new Date()): VerificationStats 
 }
 
 /** All saved verification results across every user, for aggregate source statistics only. */
-export function getRealVerificationResults(): StoredResult[] {
-  const db = getDatabase();
-  const rows = db.prepare(`SELECT verdict, created_at, result_json FROM verifications`).all() as Array<{
-    verdict: string;
-    created_at: string;
-    result_json: string;
-  }>;
+export async function getRealVerificationResults(): Promise<StoredResult[]> {
+  const rows = await all<{ verdict: string; created_at: string; result_json: string }>(`SELECT verdict, created_at, result_json FROM verifications`);
   return rows.map((r) => {
     let parsed: StoredResult = {};
     try {
@@ -347,39 +320,36 @@ export function getRealVerificationResults(): StoredResult[] {
 }
 
 // Bookmarks
-export function addBookmark(userId: string, verificationId: string, notes?: string): void {
-  const db = getDatabase();
+export async function addBookmark(userId: string, verificationId: string, notes?: string): Promise<void> {
   const id = `bm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  db.prepare(`
-    INSERT INTO bookmarks (id, user_id, verification_id, notes, created_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(user_id, verification_id) DO UPDATE SET notes = excluded.notes
-  `).run(id, userId, verificationId, notes || '', new Date().toISOString());
+  await run(
+    `INSERT INTO bookmarks (id, user_id, verification_id, notes, created_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, verification_id) DO UPDATE SET notes = excluded.notes`,
+    [id, userId, verificationId, notes || '', new Date().toISOString()],
+  );
 }
 
-export function removeBookmark(userId: string, verificationId: string): boolean {
-  const db = getDatabase();
-  const res = db.prepare('DELETE FROM bookmarks WHERE user_id = ? AND verification_id = ?').run(userId, verificationId);
-  return Number(res.changes) > 0;
+export async function removeBookmark(userId: string, verificationId: string): Promise<boolean> {
+  const res = await run('DELETE FROM bookmarks WHERE user_id = ? AND verification_id = ?', [userId, verificationId]);
+  return res.rowsAffected > 0;
 }
 
-export function getBookmarksForUser(userId: string): any[] {
-  const db = getDatabase();
-  const rows = db.prepare(`
-    SELECT b.id as bookmark_id, b.notes, b.created_at as bookmarked_at, v.result_json
-    FROM bookmarks b
-    JOIN verifications v ON b.verification_id = v.id
-    -- Only public records or the user's own; rows saved before the ownership check never leak others' results
-    WHERE b.user_id = ? AND v.user_id = b.user_id
-    ORDER BY b.created_at DESC
-  `).all(userId) as any[];
-
+export async function getBookmarksForUser(userId: string): Promise<any[]> {
+  const rows = await all<any>(
+    `SELECT b.id as bookmark_id, b.notes, b.created_at as bookmarked_at, v.result_json
+     FROM bookmarks b
+     JOIN verifications v ON b.verification_id = v.id
+     -- Only the user's own records; rows saved before the ownership check never leak others' results
+     WHERE b.user_id = ? AND v.user_id = b.user_id
+     ORDER BY b.created_at DESC`,
+    [userId],
+  );
   return rows.map((r) => {
     try {
       const v = parseStoredResult(r.result_json);
       return { ...v, bookmarkId: r.bookmark_id, bookmarkedAt: r.bookmarked_at, notes: r.notes };
     } catch {
-      return r;
+      return { ...r };
     }
   });
 }

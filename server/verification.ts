@@ -21,7 +21,7 @@ import {
 export type InputType = VerificationResult['inputType'];
 
 /** Saves a result to history (heatmaps stripped). Results where nothing was checked are not saved. */
-export function persistResult(result: VerificationResult, userId?: string | null) {
+export async function persistResult(result: VerificationResult, userId?: string | null): Promise<void> {
   // Nothing was checked when the AI was unreachable; saving it would count as a real UNVERIFIED check
   if (result.analysisPerformed === false) return;
   // Heatmap images are large base64 blobs; keep them in the live response only
@@ -36,7 +36,7 @@ export function persistResult(result: VerificationResult, userId?: string | null
         },
       }
     : result;
-  saveVerification({
+  await saveVerification({
     id: result.id,
     user_id: userId || null,
     input_type: result.inputType,

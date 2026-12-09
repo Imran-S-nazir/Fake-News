@@ -1,4 +1,4 @@
-import { test, describe, before, after, beforeEach } from 'node:test';
+import { test, describe, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,6 +25,7 @@ const realFetch = globalThis.fetch;
 const JPEG = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'c2pa', 'plain.jpg'));
 
 let tgCalls: Array<{ method: string; body: any }> = [];
+let webhookInfoUrl = '';
 let fileSize = JPEG.length;
 let prompts: string[] = [];
 let geminiCalls = 0;
@@ -44,7 +45,11 @@ before(() => {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       tgCalls.push({ method: m[1], body });
       const result =
-        m[1] === 'sendMessage' ? { message_id: 1000 + tgCalls.length } : m[1] === 'getFile' ? { file_id: body.file_id, file_path: 'photos/file_1.jpg', file_size: fileSize } : true;
+        m[1] === 'sendMessage' ? { message_id: 1000 + tgCalls.length }
+        : m[1] === 'getFile' ? { file_id: body.file_id, file_path: 'photos/file_1.jpg', file_size: fileSize }
+        : m[1] === 'getMe' ? { username: 'TruthCheckTestBot' }
+        : m[1] === 'getWebhookInfo' ? { url: webhookInfoUrl }
+        : true;
       return new Response(JSON.stringify({ ok: true, result }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return realFetch(input, init);
@@ -54,7 +59,7 @@ after(() => {
   globalThis.fetch = realFetch;
   setGeminiClientForTesting(null);
 });
-beforeEach(() => {
+beforeEach(async () => {
   tgCalls = [];
   prompts = [];
   geminiCalls = 0;
@@ -76,7 +81,7 @@ beforeEach(() => {
   } as any);
   bot.resetTelegramState();
   bot.setBotUsernameForTesting('TruthCheckTestBot');
-  clearResultCache();
+  await clearResultCache();
   resetMediaRateLimits();
   resetGeminiModelPauses();
   delete process.env.TELEGRAM_ALLOWED_USERS;
@@ -140,7 +145,7 @@ describe('private chat checks', () => {
     // No dedicated classifier in this test, so the picture checks are inconclusive
     assert.match(answer, /<b>Image checks:<\/b> Inconclusive/);
     assert.match(answer, /Image presented as coming from: Family Group/);
-    const stored = JSON.stringify(getVerifications(50));
+    const stored = JSON.stringify(await getVerifications(50));
     assert.ok(!stored.includes(TOKEN) && !stored.includes('AAFakeToken'), 'token must not be stored');
   });
 
@@ -262,7 +267,7 @@ describe('stuck checks', () => {
       assert.ok(Date.now() - started < 600, 'the bot answers at the deadline, not when Gemini gives up');
       assert.match(sent()[0].body.text, /Checking/);
       assert.match(lastAnswer(), /took too long.*\/recheck/s);
-      assert.equal(getVerifications(50, null).filter((v: any) => /never answers/.test(v.input_content)).length, 0, 'nothing saved');
+      assert.equal((await getVerifications(50, null)).filter((v: any) => /never answers/.test(v.input_content)).length, 0, 'nothing saved');
     } finally {
       delete process.env.TELEGRAM_CHECK_TIMEOUT_MS;
       delete process.env.GEMINI_TIMEOUT_MS;
@@ -294,5 +299,73 @@ describe('nothing to check', () => {
     tgCalls = [];
     await bot.handleUpdate(msg({ text: 'https://example.invalid/story' }));
     assert.doesNotMatch(sent()[0]?.body.text || '', /full claim/);
+  });
+});
+
+describe('webhook mode (free hosting that sleeps when idle)', () => {
+  const res = () => {
+    const r: any = { code: 0, body: undefined };
+    r.status = (c: number) => ((r.code = c), { json: (b: unknown) => (r.body = b), end: () => undefined });
+    return r;
+  };
+  const update = (id: number, text: string) => ({ update_id: id, message: { message_id: id, chat: { id: 42, type: 'private' }, from: { id: 7 }, text } });
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  afterEach(() => {
+    delete process.env.TELEGRAM_MODE;
+    delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    webhookInfoUrl = '';
+    bot.stopTelegramBot();
+  });
+
+  test('updates are refused without the secret header, or when webhook mode is off', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    const r1 = res();
+    bot.telegramWebhookHandler({ headers: {}, body: update(9001, '/start') }, r1);
+    assert.equal(r1.code, 401);
+    const r2 = res();
+    bot.telegramWebhookHandler({ headers: { 'x-telegram-bot-api-secret-token': 'wrong' }, body: update(9002, '/start') }, r2);
+    assert.equal(r2.code, 401);
+    delete process.env.TELEGRAM_MODE;
+    const r3 = res();
+    bot.telegramWebhookHandler({ headers: { 'x-telegram-bot-api-secret-token': bot.webhookSecret() }, body: update(9003, '/start') }, r3);
+    assert.equal(r3.code, 401, 'polling mode accepts no webhook posts');
+    await settle();
+    assert.equal(sent().length, 0);
+  });
+
+  test('a genuine update is acknowledged at once and answered; a resent update is handled only once', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    const headers = { 'x-telegram-bot-api-secret-token': bot.webhookSecret() };
+    const r = res();
+    bot.telegramWebhookHandler({ headers, body: update(9100, '/start') }, r);
+    assert.equal(r.code, 200);
+    bot.telegramWebhookHandler({ headers, body: update(9100, '/start') }, res()); // Telegram retry
+    await settle();
+    assert.equal(sent().length, 1, 'answered once');
+    assert.match(sent()[0].body.text, /Send or forward me a claim/);
+  });
+
+  test('startup registers the webhook with the public https address and the secret; no polling', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://truthcheck.example.com/';
+    assert.equal(await bot.startTelegramBot(), true);
+    const hook = tgCalls.find((c) => c.method === 'setWebhook')!;
+    assert.equal(hook.body.url, 'https://truthcheck.example.com/api/telegram/webhook');
+    assert.equal(hook.body.secret_token, bot.webhookSecret());
+    assert.ok(!hook.body.secret_token.includes(TOKEN.split(':')[1]), 'the secret does not reveal the bot token');
+    assert.ok(!tgCalls.some((c) => c.method === 'getUpdates' || c.method === 'deleteWebhook'));
+  });
+
+  test('webhook mode without a public https address stays off', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    process.env.TELEGRAM_WEBHOOK_BASE_URL = 'http://localhost:3001';
+    assert.equal(await bot.startTelegramBot(), false);
+    assert.ok(!tgCalls.some((c) => c.method === 'setWebhook'));
+  });
+
+  test('local polling does not remove a webhook used by the deployed app', async () => {
+    webhookInfoUrl = 'https://truthcheck.onrender.com/api/telegram/webhook';
+    assert.equal(await bot.startTelegramBot(), false);
+    assert.ok(!tgCalls.some((c) => c.method === 'deleteWebhook' || c.method === 'getUpdates'));
   });
 });

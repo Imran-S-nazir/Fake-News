@@ -1,21 +1,24 @@
-# Render Blueprint: Dashboard → New → Blueprint → choose this GitHub repository.
-# Render builds the Dockerfile on every push to main and keeps the SQLite database on a persistent disk.
+# Render Blueprint (free): Dashboard → New → Blueprint → choose this GitHub repository.
+# Render builds the Dockerfile on every push to main. The free plan has no persistent disk and sleeps after
+# 15 minutes without traffic, so the data lives in a free Turso database and the Telegram bot uses a webhook
+# (Telegram's message wakes the server).
 services:
   - type: web
     name: truthcheck
     runtime: docker
-    plan: starter            # paid plan: always on (needed for the Telegram bot) and allows a persistent disk
+    plan: free
     region: singapore        # closest Render region to India
     branch: main
     autoDeploy: true
     healthCheckPath: /api/health
-    disk:
-      name: truthcheck-data
-      mountPath: /data       # TRUTHCHECK_DB_PATH points here, so accounts and history survive redeploys
-      sizeGB: 1
     envVars:
-      - key: TRUTHCHECK_DB_PATH
-        value: /data/truthcheck.db
+      # Free hosted database (https://turso.tech): accounts, history, bookmarks and cached results
+      - key: TURSO_DATABASE_URL
+        sync: false          # libsql://<database>-<org>.turso.io
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: TELEGRAM_MODE
+        value: webhook       # the webhook address is taken from RENDER_EXTERNAL_URL, which Render sets
       - key: TRUST_PROXY
         value: "1"           # Render's proxy sends the real client IP; used by the per-IP check limits
       - key: JWT_SECRET

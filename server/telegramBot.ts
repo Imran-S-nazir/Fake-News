@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { VerificationResult } from '../src/types';
 import { runVerification, persistResult, InputType } from './verification';
 import { takeMediaSlot, refundMediaSlot, mediaLimits } from './mediaGuard';
@@ -296,7 +297,7 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
       refundUserSlot(userKey, at);
       if (mediaSlotAt !== undefined) refundMediaSlot(userKey, mediaSlotAt);
     }
-    persistResult(result, null);
+    await persistResult(result, null).catch((err) => console.warn('[Telegram] could not save the result:', err?.message || err));
     await edit(chatId, status, formatResult(result), replyTo);
   } catch (err: any) {
     const tooLarge = /too large/.test(String(err?.message));
@@ -424,6 +425,69 @@ function pump() {
 }
 
 /** Starts the bot if TELEGRAM_BOT_TOKEN is set. Safe to call once at server start. */
+// ---------- webhook mode (for hosts that sleep when idle, e.g. Render's free plan) ----------
+//
+// Long polling needs a server that is always running. In webhook mode Telegram sends each message to
+// POST /api/telegram/webhook instead, which also wakes a sleeping server. Turn it on with TELEGRAM_MODE=webhook;
+// the public address comes from TELEGRAM_WEBHOOK_BASE_URL or, on Render, RENDER_EXTERNAL_URL.
+
+export const TELEGRAM_WEBHOOK_PATH = '/api/telegram/webhook';
+
+export function telegramMode(): 'webhook' | 'polling' {
+  return (process.env.TELEGRAM_MODE || '').trim().toLowerCase() === 'webhook' ? 'webhook' : 'polling';
+}
+
+function webhookBaseUrl(): string {
+  return (process.env.TELEGRAM_WEBHOOK_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+}
+
+/** Secret Telegram sends back in a header, so only Telegram can post updates. Derived from the token unless set. */
+export function webhookSecret(): string {
+  const set = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  if (set) return set;
+  return createHash('sha256').update(`truthcheck-webhook:${token()}`).digest('hex').slice(0, 48);
+}
+
+const recentUpdateIds: number[] = [];
+/** Telegram re-sends an update when the answer was slow; each update is handled once. */
+function seenBefore(updateId: unknown): boolean {
+  if (typeof updateId !== 'number') return false;
+  if (recentUpdateIds.includes(updateId)) return true;
+  recentUpdateIds.push(updateId);
+  if (recentUpdateIds.length > 500) recentUpdateIds.shift();
+  return false;
+}
+
+/** Express handler for POST /api/telegram/webhook: checks the secret, answers at once, then handles the update. */
+export function telegramWebhookHandler(req: { headers: Record<string, any>; body: any }, res: { status: (n: number) => { json: (b: unknown) => void; end: () => void } }) {
+  const given = String(req.headers['x-telegram-bot-api-secret-token'] || '');
+  const expected = webhookSecret();
+  const valid =
+    telegramMode() === 'webhook' &&
+    telegramConfigured() &&
+    given.length === expected.length &&
+    timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+  if (!valid) return res.status(401).json({ error: 'Not allowed' });
+  res.status(200).end(); // reply before the slow check, so Telegram does not resend the update
+  const update = req.body;
+  if (!update || seenBefore(update.update_id)) return;
+  const m = update.message;
+  const what = !m ? 'other' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : 'other';
+  console.log(`[Telegram] received ${what}${m?.chat ? ` (${m.chat.type} chat …${String(m.chat.id).slice(-4)})` : ''} via webhook`);
+  enqueue(update);
+}
+
+async function registerCommands() {
+  await tg('setMyCommands', {
+    commands: [
+      { command: 'check', description: 'Check a message (reply to it) or text' },
+      { command: 'recheck', description: 'Repeat the last check without saved results' },
+      { command: 'lang', description: 'Set the reply language' },
+      { command: 'help', description: 'How to use TruthCheck' },
+    ],
+  }).catch(() => {});
+}
+
 export async function startTelegramBot(): Promise<boolean> {
   if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) return false;
   if (!telegramConfigured()) {
@@ -434,15 +498,28 @@ export async function startTelegramBot(): Promise<boolean> {
   try {
     const me = await tg<{ username: string }>('getMe');
     botUsername = me.username;
-    await tg('deleteWebhook', { drop_pending_updates: false }); // long polling and a webhook cannot both be active
-    await tg('setMyCommands', {
-      commands: [
-        { command: 'check', description: 'Check a message (reply to it) or text' },
-        { command: 'recheck', description: 'Repeat the last check without saved results' },
-        { command: 'lang', description: 'Set the reply language' },
-        { command: 'help', description: 'How to use TruthCheck' },
-      ],
-    }).catch(() => {});
+
+    if (telegramMode() === 'webhook') {
+      const base = webhookBaseUrl();
+      if (!/^https:\/\//.test(base)) {
+        console.warn('[Telegram] TELEGRAM_MODE=webhook needs a public https address (TELEGRAM_WEBHOOK_BASE_URL, or RENDER_EXTERNAL_URL on Render); the bot is off.');
+        return false;
+      }
+      await tg('setWebhook', { url: base + TELEGRAM_WEBHOOK_PATH, secret_token: webhookSecret(), allowed_updates: ['message'] });
+      await registerCommands();
+      running = true;
+      console.log(`  Telegram bot:  @${botUsername} (webhook: ${base}${TELEGRAM_WEBHOOK_PATH})`);
+      return true;
+    }
+
+    // Long polling. If the bot already delivers to a webhook somewhere else (e.g. the deployed app), polling here
+    // would have to remove it and break that deployment, so stay off instead.
+    const info = await tg<{ url?: string }>('getWebhookInfo');
+    if (info?.url) {
+      console.warn(`[Telegram] the bot is set up with a webhook (${new URL(info.url).host}), probably your deployed app; not polling here. Use a different bot token for local testing.`);
+      return false;
+    }
+    await registerCommands();
   } catch (err: any) {
     console.warn(`[Telegram] could not start: ${err?.message || err}`);
     return false;

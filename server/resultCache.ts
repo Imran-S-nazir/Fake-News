@@ -62,54 +62,45 @@ export function cacheKey(parts: unknown[]): string {
   return sha256(JSON.stringify([CACHE_VERSION, configFingerprint(), ...parts]));
 }
 
-let tableReady = false;
-function db() {
-  const d = getDatabase();
-  if (!tableReady) {
-    d.exec(`
-      CREATE TABLE IF NOT EXISTS result_cache (
-        key TEXT PRIMARY KEY,
-        kind TEXT NOT NULL,
-        value_json TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        hits INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS idx_result_cache_expires ON result_cache(expires_at);
-    `);
-    tableReady = true;
-  }
-  return d;
+// The result_cache table is created with the other tables in db.ts
+async function sql(statement: string, args: any[] = []) {
+  return (await getDatabase()).execute({ sql: statement, args });
 }
 
-function read(key: string, now: number): { value: any; createdAt: number } | null {
-  const row = db().prepare('SELECT value_json, created_at, expires_at FROM result_cache WHERE key = ?').get(key) as
+async function read(key: string, now: number): Promise<{ value: any; createdAt: number } | null> {
+  const row = (await sql('SELECT value_json, created_at, expires_at FROM result_cache WHERE key = ?', [key])).rows[0] as unknown as
     | { value_json: string; created_at: number; expires_at: number }
     | undefined;
   if (!row) return null;
-  if (row.expires_at <= now) {
-    db().prepare('DELETE FROM result_cache WHERE key = ?').run(key);
+  if (Number(row.expires_at) <= now) {
+    await sql('DELETE FROM result_cache WHERE key = ?', [key]);
     return null;
   }
   try {
-    const value = JSON.parse(row.value_json);
-    db().prepare('UPDATE result_cache SET hits = hits + 1 WHERE key = ?').run(key);
-    return { value, createdAt: row.created_at };
+    const value = JSON.parse(String(row.value_json));
+    await sql('UPDATE result_cache SET hits = hits + 1 WHERE key = ?', [key]);
+    return { value, createdAt: Number(row.created_at) };
   } catch {
     return null;
   }
 }
 
-function write(key: string, kind: string, value: unknown, ttlMs: number, now: number) {
+async function write(key: string, kind: string, value: unknown, ttlMs: number, now: number) {
   const json = JSON.stringify(value);
   if (json.length > MAX_VALUE_BYTES) return;
-  const d = db();
-  d.prepare(
-    `INSERT INTO result_cache (key, kind, value_json, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, 0)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, created_at = excluded.created_at, expires_at = excluded.expires_at`
-  ).run(key, kind, json, now, now + ttlMs);
-  d.prepare('DELETE FROM result_cache WHERE expires_at <= ?').run(now);
-  d.prepare('DELETE FROM result_cache WHERE key NOT IN (SELECT key FROM result_cache ORDER BY created_at DESC LIMIT ?)').run(maxEntries());
+  const db = await getDatabase();
+  await db.batch(
+    [
+      {
+        sql: `INSERT INTO result_cache (key, kind, value_json, created_at, expires_at, hits) VALUES (?, ?, ?, ?, ?, 0)
+              ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, created_at = excluded.created_at, expires_at = excluded.expires_at`,
+        args: [key, kind, json, now, now + ttlMs],
+      },
+      { sql: 'DELETE FROM result_cache WHERE expires_at <= ?', args: [now] },
+      { sql: 'DELETE FROM result_cache WHERE key NOT IN (SELECT key FROM result_cache ORDER BY created_at DESC LIMIT ?)', args: [maxEntries()] },
+    ],
+    'write',
+  );
 }
 
 const inFlight = new Map<string, Promise<unknown>>();
@@ -137,8 +128,11 @@ export async function withResultCache<T>(opts: {
   if (ttlMs <= 0) return { value: await compute(), hit: false };
 
   if (!fresh) {
+    // Identical request already running: share it (checked before and after the lookup, which is async)
+    const early = inFlight.get(key) as Promise<T> | undefined;
+    if (early) return { value: structuredClone(await early), hit: true };
     try {
-      const found = read(key, Date.now());
+      const found = await read(key, Date.now());
       if (found) return { value: found.value as T, hit: true, cachedAt: new Date(found.createdAt).toISOString() };
     } catch (err) {
       console.warn('[ResultCache] read failed:', (err as Error).message);
@@ -153,7 +147,7 @@ export async function withResultCache<T>(opts: {
     const value = await job;
     if (cacheable(value)) {
       try {
-        write(key, kind, value, ttlMs, Date.now());
+        await write(key, kind, value, ttlMs, Date.now());
       } catch (err) {
         console.warn('[ResultCache] write failed:', (err as Error).message);
       }
@@ -194,9 +188,9 @@ export function asReusedVerification<T extends { id: string; timestamp: string }
   };
 }
 
-export function resultCacheStats(): { entries: number; hits: number } {
+export async function resultCacheStats(): Promise<{ entries: number; hits: number }> {
   try {
-    const row = db().prepare('SELECT COUNT(*) AS entries, COALESCE(SUM(hits), 0) AS hits FROM result_cache WHERE expires_at > ?').get(Date.now()) as {
+    const row = (await sql('SELECT COUNT(*) AS entries, COALESCE(SUM(hits), 0) AS hits FROM result_cache WHERE expires_at > ?', [Date.now()])).rows[0] as unknown as {
       entries: number;
       hits: number;
     };
@@ -207,7 +201,7 @@ export function resultCacheStats(): { entries: number; hits: number } {
 }
 
 /** Test hook / admin use. */
-export function clearResultCache() {
-  db().exec('DELETE FROM result_cache');
+export async function clearResultCache() {
+  await sql('DELETE FROM result_cache');
   inFlight.clear();
 }

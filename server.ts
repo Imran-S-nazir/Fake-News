@@ -6,14 +6,18 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './server/routes/api';
 import { authRouter } from './server/routes/auth';
-import { getDatabase } from './server/db';
-import { startTelegramBot } from './server/telegramBot';
+import { getDatabase, databaseTarget } from './server/db';
+import { initAuthSecret } from './server/authService';
+import { startTelegramBot, telegramWebhookHandler, TELEGRAM_WEBHOOK_PATH } from './server/telegramBot';
 
 import http from 'http';
 
 async function startServer(initialPort: number = Number(process.env.PORT) || 3001) {
-  // Initialize SQLite database and seed initial demo data
-  getDatabase();
+  // Connect to the database (local SQLite file, or Turso when TURSO_DATABASE_URL is set), create the tables and load
+  // the login-token secret before accepting requests
+  await getDatabase();
+  await initAuthSecret();
+  console.log(`[DB] Using ${databaseTarget().storage === 'turso' ? 'the Turso database (TURSO_DATABASE_URL)' : 'a local SQLite file'}.`);
 
   const app = express();
   const httpServer = http.createServer(app);
@@ -35,9 +39,18 @@ async function startServer(initialPort: number = Number(process.env.PORT) || 300
     next();
   });
 
+  // Telegram webhook (TELEGRAM_MODE=webhook): Telegram posts messages here; the handler checks the secret header
+  app.post(TELEGRAM_WEBHOOK_PATH, (req, res) => telegramWebhookHandler(req as any, res as any));
+
   // Mount API & Auth Routers
   app.use('/api/auth', authRouter);
   app.use('/api', apiRouter);
+  // Errors from async route handlers (e.g. the database is unreachable): a JSON 500 instead of an HTML page or a crash
+  app.use('/api', (err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    console.error(`[API] ${req.method} ${req.path} failed:`, err?.message || err);
+    if (res.headersSent) return next(err);
+    res.status(500).json({ error: 'Server error. Please try again.' });
+  });
 
   // Vite middleware for development vs static build for production
   // The bundled build (dist/server.cjs) always serves the static frontend

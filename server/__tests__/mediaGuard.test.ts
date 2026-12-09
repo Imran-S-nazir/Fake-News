@@ -12,6 +12,7 @@ process.env.TRUTHCHECK_DB_PATH = path.join(tmpDir, 'test.db');
 for (const k of ['MEDIA_RATE_LIMIT_PER_USER', 'MEDIA_RATE_LIMIT_GLOBAL', 'MEDIA_RATE_WINDOW_MS']) delete process.env[k];
 
 const auth = await import('../authService');
+await auth.initAuthSecret();
 const { apiRouter } = await import('../routes/api');
 const { takeMediaSlot, resetMediaRateLimits } = await import('../mediaGuard');
 

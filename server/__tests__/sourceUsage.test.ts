@@ -91,7 +91,7 @@ describe('GET /api/sources/usage', () => {
   let base: string;
 
   before(async () => {
-    db.getDatabase(); // seeds demo records, whose sources must not be counted
+    await db.getDatabase(); // seeds demo records, whose sources must not be counted
     const result = {
       id: 'real-1',
       verdict: 'LIKELY FALSE',
@@ -99,7 +99,7 @@ describe('GET /api/sources/usage', () => {
       sources: [ev('https://www.reuters.com/fact-check/abc', 'Reuters')],
       contradicting_evidence: [ev('https://www.reuters.com/fact-check/abc', 'Reuters')],
     };
-    db.saveVerification({
+    await db.saveVerification({
       id: 'real-1', user_id: null, input_type: 'text', input_content: 'Secret claim text', language: 'en', verdict: 'LIKELY FALSE',
       confidence: 'HIGH', claim: 'Secret claim text', summary: 'S', result_json: JSON.stringify(result), created_at: '2026-11-02T00:00:00Z',
     });
@@ -110,10 +110,10 @@ describe('GET /api/sources/usage', () => {
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
   });
 
-  after(() => {
+  after(async () => {
     server.close();
     try {
-      db.getDatabase().close();
+      (await db.getDatabase()).close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
       // best-effort cleanup

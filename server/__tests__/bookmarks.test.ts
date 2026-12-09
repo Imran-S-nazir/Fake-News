@@ -12,18 +12,19 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'truthcheck-bm-'));
 process.env.TRUTHCHECK_DB_PATH = path.join(tmpDir, 'test.db');
 
 const db = await import('../db');
-const { generateToken } = await import('../authService');
+const { generateToken, initAuthSecret } = await import('../authService');
+await initAuthSecret();
 const { authRouter } = await import('../routes/auth');
 const { apiRouter } = await import('../routes/api');
 
 const now = new Date().toISOString();
-function makeUser(id: string) {
-  db.createUser({ id, name: id, email: `${id}@test.local`, password_hash: 'x', role: 'analyst', created_at: now });
+async function makeUser(id: string) {
+  await db.createUser({ id, name: id, email: `${id}@test.local`, password_hash: 'x', role: 'analyst', created_at: now });
   return generateToken({ userId: id, email: `${id}@test.local`, role: 'analyst' });
 }
-function makeVerification(id: string, userId: string | null, claim = `Claim ${id}`) {
+async function makeVerification(id: string, userId: string | null, claim = `Claim ${id}`) {
   const result = { id, inputType: 'text', inputContent: claim, language: 'en', verdict: 'LIKELY FALSE', confidence: 'HIGH', claim, summary: `Summary ${id}`, timestamp: now };
-  db.saveVerification({
+  await db.saveVerification({
     id, user_id: userId, input_type: 'text', input_content: claim, language: 'en', verdict: 'LIKELY FALSE',
     confidence: 'HIGH', claim, summary: result.summary, result_json: JSON.stringify(result), created_at: now,
   });
@@ -36,11 +37,11 @@ describe('bookmarks API', () => {
   let bob: string;
 
   before(async () => {
-    alice = makeUser('alice');
-    bob = makeUser('bob');
-    makeVerification('alice-private', 'alice');
-    makeVerification('bob-private', 'bob', 'Bob secret claim');
-    makeVerification('tl-ver-101', null);
+    alice = await makeUser('alice');
+    bob = await makeUser('bob');
+    await makeVerification('alice-private', 'alice');
+    await makeVerification('bob-private', 'bob', 'Bob secret claim');
+    await makeVerification('tl-ver-101', null);
 
     const app = express();
     app.use(express.json());
@@ -100,7 +101,7 @@ describe('bookmarks API', () => {
   });
 
   test('rows saved before the ownership check never expose the other user\'s result', async () => {
-    db.addBookmark('alice', 'bob-private'); // simulate a row created by the old, unchecked endpoint
+    await db.addBookmark('alice', 'bob-private'); // simulate a row created by the old, unchecked endpoint
     const items = await list(alice);
     assert.ok(!items.some((b) => b.id === 'bob-private'));
     assert.ok(!JSON.stringify(items).includes('Bob secret claim'));
@@ -120,12 +121,12 @@ describe('bookmarks API', () => {
   });
 
   test('deleting a verification removes its bookmarks; re-saving a verification keeps them', async () => {
-    makeVerification('temp-1', 'bob');
-    makeVerification('temp-2', 'bob');
+    await makeVerification('temp-1', 'bob');
+    await makeVerification('temp-2', 'bob');
     await call('POST', '/api/auth/bookmarks', bob, { verificationId: 'temp-1' });
     await call('POST', '/api/auth/bookmarks', bob, { verificationId: 'temp-2' });
 
-    makeVerification('temp-2', 'bob', 'Re-saved claim'); // upsert must not drop the bookmark
+    await makeVerification('temp-2', 'bob', 'Re-saved claim'); // upsert must not drop the bookmark
     assert.deepEqual((await list(bob)).map((b) => b.id).sort(), ['temp-1', 'temp-2']);
 
     assert.equal((await call('DELETE', '/api/history/temp-1', bob)).status, 200);
@@ -133,12 +134,12 @@ describe('bookmarks API', () => {
 
     await call('DELETE', '/api/history', bob);
     assert.deepEqual(await list(bob), []);
-    const orphans = db.getDatabase().prepare("SELECT COUNT(*) AS c FROM bookmarks WHERE user_id = 'bob'").get() as { c: number };
-    assert.equal(orphans.c, 0);
+    const orphans = (await (await db.getDatabase()).execute("SELECT COUNT(*) AS c FROM bookmarks WHERE user_id = 'bob'")).rows[0];
+    assert.equal(Number(orphans.c), 0);
   });
 
   test('IDs with special characters are handled in the DELETE URL', async () => {
-    makeVerification('odd/id?x=1', 'alice');
+    await makeVerification('odd/id?x=1', 'alice');
     await call('POST', '/api/auth/bookmarks', alice, { verificationId: 'odd/id?x=1' });
     assert.deepEqual((await call('DELETE', `/api/auth/bookmarks/${encodeURIComponent('odd/id?x=1')}`, alice)).body, { success: true });
   });

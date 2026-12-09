@@ -49,8 +49,8 @@ const fakeGemini = (data: any, chunks: Array<{ uri: string; title: string }> = [
 const OLD_SEED_TEXT = 'A new government law will ban all social media platforms next month.';
 
 describe('H2: legacy demo records', () => {
-  test('are deleted from an existing database on startup; real anonymous checks are kept', () => {
-    db.getDatabase();
+  test('are deleted from an existing database on startup; real anonymous checks are kept', async () => {
+    await db.getDatabase();
     const raw = new DatabaseSync(dbFile, { readOnly: true });
     const ids = (raw.prepare('SELECT id FROM verifications ORDER BY id').all() as Array<{ id: string }>).map((r) => r.id);
     raw.close();
@@ -174,7 +174,7 @@ describe('API', () => {
   after(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     try {
-      db.getDatabase().close();
+      (await db.getDatabase()).close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
       // best-effort cleanup
@@ -182,7 +182,7 @@ describe('API', () => {
   });
 
   test('H1: a "not checked" result is returned but never saved or counted in statistics', async () => {
-    const before = db.getVerificationStats().totals.total;
+    const before = (await db.getVerificationStats()).totals.total;
     const res = await fetch(`${base}/verify`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -190,7 +190,7 @@ describe('API', () => {
     });
     assert.equal(res.status, 200);
     assert.equal((await res.json()).analysisPerformed, false);
-    assert.equal(db.getVerificationStats().totals.total, before);
+    assert.equal((await db.getVerificationStats()).totals.total, before);
   });
 
   test('H3: the evidence search endpoint over past AI answers is gone', async () => {

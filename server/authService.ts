@@ -10,17 +10,27 @@ let cachedSecret: string | null = null;
  * Secret for signing login tokens. Uses JWT_SECRET when it is strong; otherwise a random secret generated once
  * and stored in the database, so it survives restarts and is never a value anyone else knows.
  */
-function jwtSecret(): string {
+let loading: Promise<string> | null = null;
+export async function initAuthSecret(): Promise<string> {
   if (cachedSecret) return cachedSecret;
-  const fromEnv = process.env.JWT_SECRET?.trim();
-  if (fromEnv && fromEnv.length >= MIN_SECRET_LENGTH && !PUBLISHED_SECRETS.has(fromEnv)) {
-    cachedSecret = fromEnv;
-  } else {
-    if (fromEnv) {
-      console.warn(`[Auth] JWT_SECRET is ignored: it is shorter than ${MIN_SECRET_LENGTH} characters or a published example value. Using a generated secret.`);
-    }
-    cachedSecret = getOrCreateSetting('jwt_secret', () => crypto.randomBytes(48).toString('base64url'));
+  if (!loading) {
+    loading = (async () => {
+      const fromEnv = process.env.JWT_SECRET?.trim();
+      if (fromEnv && fromEnv.length >= MIN_SECRET_LENGTH && !PUBLISHED_SECRETS.has(fromEnv)) return fromEnv;
+      if (fromEnv) {
+        console.warn(`[Auth] JWT_SECRET is ignored: it is shorter than ${MIN_SECRET_LENGTH} characters or a published example value. Using a generated secret.`);
+      }
+      return getOrCreateSetting('jwt_secret', () => crypto.randomBytes(48).toString('base64url'));
+    })()
+      .then((s) => (cachedSecret = s))
+      .finally(() => (loading = null));
   }
+  return loading;
+}
+
+/** The loaded secret. initAuthSecret() runs at startup and in the auth middleware, so it is ready before any token use. */
+function jwtSecret(): string {
+  if (!cachedSecret) throw new Error('Login secret not loaded yet (initAuthSecret was not awaited)');
   return cachedSecret;
 }
 

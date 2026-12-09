@@ -61,8 +61,9 @@ describe('check limits for a public deployment', () => {
     for (let i = 0; i < 50; i++) assert.equal(takeCheckSlot('free', 0, t), 0);
   });
 
-  test('database health reports a readable, writable database and whether a persistent path is set', () => {
-    const h = databaseHealth();
+  test('database health reports a readable, writable database and whether a persistent path is set', async () => {
+    const h = await databaseHealth();
+    assert.equal(h.storage, 'file');
     assert.equal(h.ok, true);
     assert.equal(h.writable, true);
     assert.equal(h.persistentPath, true);

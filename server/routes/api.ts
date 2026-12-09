@@ -24,6 +24,7 @@ import {
 import { optionalAuth, requireAuth, AuthenticatedRequest } from './auth';
 import { guardMedia, refundMediaSlotFor } from '../mediaGuard';
 import { guardChecks } from '../checkGuard';
+import { asyncHandler } from '../asyncHandler';
 import { databaseHealth } from '../db';
 import { persistResult, runVerification, applyMediaVerdict } from '../verification';
 import {
@@ -44,17 +45,18 @@ const INPUT_TYPES: InputType[] = ['text', 'url', 'image', 'video', 'social'];
 export { applyMediaVerdict };
 
 // Health check endpoint
-apiRouter.get('/health', (req: Request, res: Response) => {
+apiRouter.get('/health', asyncHandler(async (req: Request, res: Response) => {
+  const [database, resultCache] = await Promise.all([databaseHealth(), resultCacheStats()]);
   res.json({
     status: 'ok',
     service: 'TruthCheck Verification Engine',
     version: '2.5.0',
     timestamp: new Date().toISOString(),
     geminiConfigured: !!getGeminiAI(),
-    database: databaseHealth(),
-    resultCache: resultCacheStats(),
+    database,
+    resultCache,
   });
-});
+}));
 
 // Languages endpoint
 apiRouter.get('/languages', (req: Request, res: Response) => {
@@ -92,7 +94,7 @@ apiRouter.post('/verify', optionalAuth, guardMedia((req) => req.body?.inputType 
       fresh: req.body.fresh === true,
     });
     if (cached) refundMediaSlotFor(req); // reused result: no paid API was called
-    persistResult(result, req.user?.userId);
+    await persistResult(result, req.user?.userId);
     res.json(result);
   } catch (err: any) {
     console.error('[Verify] failed:', err);
@@ -117,7 +119,7 @@ for (const route of aliasRoutes) {
         fresh: req.body.fresh === true,
       });
       if (cached) refundMediaSlotFor(req);
-      persistResult(result, req.user?.userId);
+      await persistResult(result, req.user?.userId);
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ error: `${route.type} analysis failed`, details: err.message });
@@ -154,7 +156,7 @@ apiRouter.post('/social/scan', optionalAuth, guardChecks, async (req: Authentica
     const { postText, platform, language } = req.body;
     if (!postText || typeof postText !== 'string') return res.status(400).json({ error: 'Post text is required' });
     const { result } = await runVerification(postText, 'social', language || 'en', undefined, { fresh: req.body.fresh === true });
-    persistResult(result, req.user?.userId);
+    await persistResult(result, req.user?.userId);
     res.json({
       platform: platform || 'Web',
       badge: result.verdict,
@@ -167,45 +169,45 @@ apiRouter.post('/social/scan', optionalAuth, guardChecks, async (req: Authentica
 });
 
 // History endpoints backed by SQLite (scoped to the signed-in user)
-apiRouter.get('/history', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
-  const history = getVerifications(50, req.user?.userId);
+apiRouter.get('/history', optionalAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+  const history = await getVerifications(50, req.user?.userId);
   res.json({
     total: history.length,
     history,
   });
-});
+}));
 
-apiRouter.get('/analysis/:id', optionalAuth, (req: AuthenticatedRequest, res: Response) => {
+apiRouter.get('/analysis/:id', optionalAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
   // Same 404 for "missing" and "not yours" so private IDs can't be probed
-  const item = canUserAccessVerification(req.params.id, req.user?.userId) ? getVerificationById(req.params.id) : null;
+  const item = (await canUserAccessVerification(req.params.id, req.user?.userId)) ? await getVerificationById(req.params.id) : null;
   if (!item) {
     return res.status(404).json({ error: 'Analysis record not found' });
   }
   res.json(item);
-});
+}));
 
-apiRouter.delete('/history/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  const owner = getVerificationOwner(req.params.id);
+apiRouter.delete('/history/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+  const owner = await getVerificationOwner(req.params.id);
   if (owner === undefined) {
     return res.status(404).json({ error: 'Record not found to delete' });
   }
   if (owner !== req.user!.userId) {
     return res.status(403).json({ error: 'You can only delete your own analyses.' });
   }
-  deleteVerificationById(req.params.id);
+  await deleteVerificationById(req.params.id);
   res.json({ success: true, message: 'Record removed successfully.' });
-});
+}));
 
-apiRouter.delete('/history', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  clearAllVerifications(req.user!.userId);
+apiRouter.delete('/history', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+  await clearAllVerifications(req.user!.userId);
   res.json({ success: true, message: 'All analysis history securely purged.' });
-});
+}));
 
 // Platform-wide dashboard counts (aggregates only; no claim text or user data leaves the server)
-apiRouter.get('/stats', (req: Request, res: Response) => {
+apiRouter.get('/stats', async (req: Request, res: Response) => {
   try {
     res.set('Cache-Control', 'no-store');
-    res.json(getVerificationStats());
+    res.json(await getVerificationStats());
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to compute statistics', details: err.message });
   }
@@ -214,44 +216,44 @@ apiRouter.get('/stats', (req: Request, res: Response) => {
 // Source Intelligence Endpoints
 // Curated profiles hold checkable facts only; usage numbers are aggregated from real verifications.
 // Responses carry counts per domain, never claim text or user data.
-function sourceIntelligence() {
-  return buildSourceIntelligence(getRealVerificationResults());
+async function sourceIntelligence() {
+  return buildSourceIntelligence(await getRealVerificationResults());
 }
 
 apiRouter.get('/sources', (req: Request, res: Response) => {
   res.json(CURATED_SOURCES);
 });
 
-apiRouter.get('/sources/usage', (req: Request, res: Response) => {
+apiRouter.get('/sources/usage', async (req: Request, res: Response) => {
   try {
     res.set('Cache-Control', 'no-store');
-    res.json(sourceIntelligence());
+    res.json(await sourceIntelligence());
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to compute source usage', details: err.message });
   }
 });
 
-function findSourceEntry(idOrDomain: string) {
+async function findSourceEntry(idOrDomain: string) {
   const domain = normalizeHostname(idOrDomain);
-  return sourceIntelligence().find((s) => s.id === idOrDomain || (domain !== null && s.domain === domain));
+  return (await sourceIntelligence()).find((s) => s.id === idOrDomain || (domain !== null && s.domain === domain));
 }
 
-apiRouter.get('/sources/:id', (req: Request, res: Response) => {
-  const source = findSourceEntry(req.params.id);
+apiRouter.get('/sources/:id', asyncHandler(async (req: Request, res: Response) => {
+  const source = await findSourceEntry(req.params.id);
   if (!source) {
     return res.status(404).json({ error: 'Source not found' });
   }
   res.json(source);
-});
+}));
 
-apiRouter.get('/sources/:id/metrics', (req: Request, res: Response) => {
-  const source = findSourceEntry(req.params.id);
+apiRouter.get('/sources/:id/metrics', asyncHandler(async (req: Request, res: Response) => {
+  const source = await findSourceEntry(req.params.id);
   if (!source) {
     return res.status(404).json({ error: 'Source not found' });
   }
   res.set('Cache-Control', 'no-store');
   res.json({ publisher: source.publisher, domain: source.domain, curated: source.curated, usage: source.usage });
-});
+}));
 
 // WhatsApp / Telegram verification bot endpoint
 apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.mediaUrl), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
@@ -269,7 +271,7 @@ apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.med
     }
     const result = outcome.result;
     if (outcome.cached) refundMediaSlotFor(req);
-    persistResult(result, req.user?.userId);
+    await persistResult(result, req.user?.userId);
 
     const verdictEmoji =
       result.verdict === 'LIKELY TRUE'

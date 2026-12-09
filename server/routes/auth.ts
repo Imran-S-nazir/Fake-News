@@ -15,7 +15,9 @@ import {
   generateToken,
   verifyToken,
   toPublicUser,
+  initAuthSecret,
 } from '../authService';
+import { asyncHandler } from '../asyncHandler';
 
 export const authRouter = Router();
 
@@ -29,6 +31,9 @@ export interface AuthenticatedRequest extends Request {
 
 // Authentication middleware to extract user if Bearer token present
 export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  initAuthSecret().then(() => requireAuthReady(req, res, next), next);
+}
+function requireAuthReady(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required. Please sign in.' });
@@ -46,6 +51,9 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
 
 // Optional Auth middleware (doesn't reject if unauthenticated)
 export function optionalAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  initAuthSecret().then(() => optionalAuthReady(req, res, next), next);
+}
+function optionalAuthReady(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.split(' ')[1];
@@ -74,7 +82,8 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
 
-    const existing = findUserByEmail(email.trim());
+    await initAuthSecret();
+    const existing = await findUserByEmail(email.trim());
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists.' });
     }
@@ -89,7 +98,7 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       created_at: new Date().toISOString(),
     };
 
-    createUser(newUser);
+    await createUser(newUser);
 
     const token = generateToken({
       userId: newUser.id,
@@ -116,7 +125,8 @@ authRouter.post('/login', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    const user = findUserByEmail(email.trim());
+    await initAuthSecret();
+    const user = await findUserByEmail(email.trim());
     if (!user) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
@@ -143,12 +153,12 @@ authRouter.post('/login', async (req: Request, res: Response) => {
 });
 
 // GET /api/auth/me
-authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+authRouter.get('/me', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Not authenticated' });
   }
 
-  const user = findUserById(req.user.userId);
+  const user = await findUserById(req.user.userId);
   if (!user) {
     return res.status(404).json({ error: 'User profile not found.' });
   }
@@ -156,7 +166,7 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res: Response) =>
   res.json({
     user: toPublicUser(user),
   });
-});
+}));
 
 // POST /api/auth/logout
 authRouter.post('/logout', (req: Request, res: Response) => {
@@ -164,13 +174,13 @@ authRouter.post('/logout', (req: Request, res: Response) => {
 });
 
 // GET /api/auth/bookmarks
-authRouter.get('/bookmarks', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  const bookmarks = getBookmarksForUser(req.user!.userId);
+authRouter.get('/bookmarks', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+  const bookmarks = await getBookmarksForUser(req.user!.userId);
   res.json({ bookmarks });
-});
+}));
 
 // POST /api/auth/bookmarks
-authRouter.post('/bookmarks', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+authRouter.post('/bookmarks', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
   const { verificationId, notes } = req.body ?? {};
   if (typeof verificationId !== 'string' || !verificationId.trim() || verificationId.length > 200) {
     return res.status(400).json({ error: 'Verification ID required.' });
@@ -179,15 +189,15 @@ authRouter.post('/bookmarks', requireAuth, (req: AuthenticatedRequest, res: Resp
     return res.status(400).json({ error: 'Notes must be text of at most 1000 characters.' });
   }
   // Same 404 for "missing" and "someone else's" so IDs of private records can't be probed
-  if (!canUserAccessVerification(verificationId, req.user!.userId)) {
+  if (!(await canUserAccessVerification(verificationId, req.user!.userId))) {
     return res.status(404).json({ error: 'Verification not found.' });
   }
-  addBookmark(req.user!.userId, verificationId, notes || undefined);
+  await addBookmark(req.user!.userId, verificationId, notes || undefined);
   res.json({ success: true, message: 'Analysis bookmarked successfully.' });
-});
+}));
 
 // DELETE /api/auth/bookmarks/:id
-authRouter.delete('/bookmarks/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
-  const success = removeBookmark(req.user!.userId, req.params.id);
+authRouter.delete('/bookmarks/:id', requireAuth, asyncHandler<AuthenticatedRequest>(async (req, res) => {
+  const success = await removeBookmark(req.user!.userId, req.params.id);
   res.json({ success });
-});
+}));

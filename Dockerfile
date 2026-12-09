@@ -1,7 +1,7 @@
 # TruthCheck production image: Node 22 (node:sqlite) + Python 3 for the image/video forensics worker.
 # Used by Render (render.yaml) and works anywhere Docker runs:
 #   docker build -t truthcheck .
-#   docker run -p 10000:10000 -v truthcheck-data:/data --env-file .env truthcheck
+#   docker run -p 10000:10000 --env-file .env truthcheck     (TURSO_DATABASE_URL / TURSO_AUTH_TOKEN in .env)
 
 # ---------- build: front end (Vite) + bundled server (esbuild) ----------
 FROM node:22-bookworm-slim AS build
@@ -29,11 +29,10 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/package.json ./package.json
 COPY server/*.py server/c2pa_trust_anchors.pem ./server/
 
-# The database lives on a persistent disk mounted at /data (see render.yaml); without it data is lost on redeploy
+# Data: set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN (free hosted database, see render.yaml), or mount a persistent disk
+# and set TRUTHCHECK_DB_PATH. Without either, the database is a file inside the container and is lost on redeploy.
 ENV NODE_ENV=production \
     PORT=10000 \
-    TRUTHCHECK_DB_PATH=/data/truthcheck.db \
     PYTHON_BIN=/opt/venv/bin/python
-RUN mkdir -p /data
 EXPOSE 10000
 CMD ["node", "dist/server.cjs"]

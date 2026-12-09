@@ -15,6 +15,7 @@ delete process.env.JWT_SECRET;
 
 const db = await import('../db');
 const auth = await import('../authService');
+await auth.initAuthSecret();
 const { authRouter } = await import('../routes/auth');
 const { apiRouter } = await import('../routes/api');
 
@@ -28,8 +29,8 @@ function forgeWithOldDefault(userId: string): string {
   return `${header}.${body}.${sig}`;
 }
 
-function save(id: string, userId: string | null, claim: string) {
-  db.saveVerification({
+async function save(id: string, userId: string | null, claim: string) {
+  await db.saveVerification({
     id, user_id: userId, input_type: 'text', input_content: claim, language: 'en', verdict: 'LIKELY FALSE',
     confidence: 'HIGH', claim, summary: 'S', result_json: JSON.stringify({ id, claim, verdict: 'LIKELY FALSE' }), created_at: now,
   });
@@ -40,10 +41,10 @@ describe('S1: login token secret', () => {
     assert.equal(auth.verifyToken(forgeWithOldDefault('usr-demo-analyst')), null);
   });
 
-  test('tokens issued by the server still verify, and the generated secret is stored for restarts', () => {
+  test('tokens issued by the server still verify, and the generated secret is stored for restarts', async () => {
     const token = auth.generateToken({ userId: 'u1', email: 'u1@x.y', role: 'r' });
     assert.equal(auth.verifyToken(token)?.userId, 'u1');
-    const stored = db.getOrCreateSetting('jwt_secret', () => 'should-not-be-used');
+    const stored = await db.getOrCreateSetting('jwt_secret', () => 'should-not-be-used');
     assert.ok(stored.length >= 32);
     assert.notEqual(stored, 'should-not-be-used');
   });
@@ -57,9 +58,9 @@ describe('S1: login token secret', () => {
 });
 
 describe('S3: no demo account', () => {
-  test('the server has no demo-account seeding and no demo user exists', () => {
+  test('the server has no demo-account seeding and no demo user exists', async () => {
     assert.equal('seedDemoUserIfNeeded' in auth, false);
-    assert.equal(db.findUserByEmail('analyst@truthcheck.org'), undefined);
+    assert.equal(await db.findUserByEmail('analyst@truthcheck.org'), undefined);
   });
 });
 
@@ -69,11 +70,11 @@ describe('S2 + S4: who can read a verification', () => {
   let alice: string;
 
   before(async () => {
-    db.createUser({ id: 'alice', name: 'alice', email: 'alice@test.local', password_hash: 'x', role: 'r', created_at: now });
-    db.createUser({ id: 'bob', name: 'bob', email: 'bob@test.local', password_hash: 'x', role: 'r', created_at: now });
+    await db.createUser({ id: 'alice', name: 'alice', email: 'alice@test.local', password_hash: 'x', role: 'r', created_at: now });
+    await db.createUser({ id: 'bob', name: 'bob', email: 'bob@test.local', password_hash: 'x', role: 'r', created_at: now });
     alice = auth.generateToken({ userId: 'alice', email: 'alice@test.local', role: 'r' });
-    save('bob-private', 'bob', 'Bob secret claim');
-    save('anon-check', null, 'Anonymous secret claim');
+    await save('bob-private', 'bob', 'Bob secret claim');
+    await save('anon-check', null, 'Anonymous secret claim');
 
     const app = express();
     app.use(express.json());
@@ -87,7 +88,7 @@ describe('S2 + S4: who can read a verification', () => {
   after(async () => {
     await new Promise<void>((r) => server.close(() => r()));
     try {
-      db.getDatabase().close();
+      (await db.getDatabase()).close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
       // best-effort cleanup

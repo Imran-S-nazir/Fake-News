@@ -21,6 +21,7 @@ process.env.MEDIA_CACHE_TTL_HOURS = '0';
 
 const { setGeminiClientForTesting, quotaPauseMs, resetGeminiModelPauses, verifyWithRAGAndGemini } = await import('../geminiService');
 const auth = await import('../authService');
+await auth.initAuthSecret();
 const db = await import('../db');
 const { apiRouter } = await import('../routes/api');
 const { resetMediaRateLimits } = await import('../mediaGuard');
@@ -110,7 +111,7 @@ describe('Gemini requests per check', () => {
   };
 
   before(async () => {
-    db.createUser({ id: 'gc-user', name: 'gc', email: 'gc@t.local', password_hash: 'x', role: 'analyst', created_at: new Date().toISOString() });
+    await db.createUser({ id: 'gc-user', name: 'gc', email: 'gc@t.local', password_hash: 'x', role: 'analyst', created_at: new Date().toISOString() });
     const app = express();
     app.use(express.json({ limit: '36mb' }));
     app.use('/api', apiRouter);

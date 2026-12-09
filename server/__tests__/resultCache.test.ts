@@ -17,13 +17,14 @@ process.env.GEMINI_SEARCH_GROUNDING = 'off';
 
 const cache = await import('../resultCache');
 const auth = await import('../authService');
+await auth.initAuthSecret();
 const db = await import('../db');
 const { apiRouter } = await import('../routes/api');
 const { setGeminiClientForTesting } = await import('../geminiService');
 const { resetMediaRateLimits, takeMediaSlot, refundMediaSlot } = await import('../mediaGuard');
 
-beforeEach(() => {
-  cache.clearResultCache();
+beforeEach(async () => {
+  await cache.clearResultCache();
   resetMediaRateLimits();
   delete process.env.RESULT_CACHE_TTL_HOURS;
   delete process.env.MEDIA_RATE_LIMIT_PER_USER;
@@ -39,7 +40,7 @@ describe('cache rules', () => {
     assert.deepEqual([a.hit, a.value, b.hit, b.value], [false, { n: 1 }, true, { n: 1 }]);
     assert.ok(b.cachedAt && !Number.isNaN(Date.parse(b.cachedAt)));
     assert.equal(calls, 1);
-    assert.equal(cache.resultCacheStats().entries, 1);
+    assert.equal((await cache.resultCacheStats()).entries, 1);
   });
 
   test('incomplete results are not stored, so a retry really retries', async () => {
@@ -142,7 +143,7 @@ describe('through the API', () => {
 
   before(async () => {
     for (const id of ['alice', 'bob', 'carol']) {
-      db.createUser({ id, name: id, email: `${id}@t.local`, password_hash: 'x', role: 'analyst', created_at: new Date().toISOString() });
+      await db.createUser({ id, name: id, email: `${id}@t.local`, password_hash: 'x', role: 'analyst', created_at: new Date().toISOString() });
     }
     process.env.GEMINI_API_KEY = 'test-key-for-fingerprint';
     setGeminiClientForTesting({
@@ -207,7 +208,7 @@ describe('through the API', () => {
     try {
       const first = await post('/api/verify', { content: 'Claim Z', inputType: 'text', language: 'en' });
       assert.equal(first.json.verdict, 'UNVERIFIED');
-      assert.equal(cache.resultCacheStats().entries, 0);
+      assert.equal((await cache.resultCacheStats()).entries, 0);
     } finally {
       process.env.GEMINI_API_KEY = saved;
       setGeminiClientForTesting({

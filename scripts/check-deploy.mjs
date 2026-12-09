@@ -54,7 +54,9 @@ health.json?.geminiConfigured ? ok('Gemini API key configured') : bad('Gemini AP
 const db = health.json?.database;
 if (db?.ok && db?.writable) ok('Database readable and writable', `${db.users} user account(s)`);
 else bad('Database readable and writable', db?.error || 'no database status (is this the new version?)');
-db?.persistentPath ? ok('Database on the persistent disk (TRUTHCHECK_DB_PATH set)') : bad('Database on the persistent disk', 'set TRUTHCHECK_DB_PATH=/data/truthcheck.db and attach a disk at /data');
+if (db?.storage === 'turso') ok('Database is Turso (hosted), so data is kept across restarts');
+else if (db?.persistentPath) ok('Database file on a persistent disk (TRUTHCHECK_DB_PATH set)');
+else bad('Database survives restarts', 'set TURSO_DATABASE_URL + TURSO_AUTH_TOKEN (free hosting) or TRUTHCHECK_DB_PATH on a persistent disk');
 
 const page = await call('GET', '/');
 page.status === 200 && /<div id="root">/.test(page.text) ? ok('Web app page served') : bad('Web app page served', `HTTP ${page.status}`);
