@@ -470,7 +470,7 @@ async function pollLoop() {
         if (json.error_code === 409) console.warn('[Telegram] another copy of this bot is already polling (409). Only one server can run the bot.');
         else console.warn(`[Telegram] getUpdates failed (${json.error_code}): ${json.description}`);
         await new Promise((r) => setTimeout(r, json.error_code === 409 ? 30000 : backoff));
-        backoff = Math.min(backoff * 2, 60000);
+        backoff = Math.min(backoff * 2, 10000); // short cap: polling costs nothing, and a slow retry delays replies
         continue;
       }
       backoff = 1000;
@@ -486,7 +486,7 @@ async function pollLoop() {
       if (!running) break;
       if (err?.name !== 'TimeoutError') console.warn('[Telegram] polling error:', err?.message || err);
       await new Promise((r) => setTimeout(r, backoff));
-      backoff = Math.min(backoff * 2, 60000);
+      backoff = Math.min(backoff * 2, 10000); // short cap: polling costs nothing, and a slow retry delays replies
     }
   }
 }

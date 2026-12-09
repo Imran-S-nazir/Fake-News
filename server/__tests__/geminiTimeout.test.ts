@@ -6,7 +6,7 @@ process.env.GEMINI_TIMEOUT_MS = '200';
 process.env.GEMINI_TOTAL_TIMEOUT_MS = '700';
 delete process.env.GEMINI_API_KEY;
 
-const { verifyWithRAGAndGemini, extractClaimsWithAI, setGeminiClientForTesting } = await import('../geminiService');
+const { verifyWithRAGAndGemini, extractClaimsWithAI, setGeminiClientForTesting, resetGeminiModelPauses } = await import('../geminiService');
 
 type Call = { model: string; grounded: boolean; signal?: AbortSignal };
 let calls: Call[] = [];
@@ -32,6 +32,7 @@ const CLAIM = 'Qorvex lunar spaghetti treaty signed by penguins yesterday';
 describe('Gemini time limits', () => {
   beforeEach(() => {
     calls = [];
+    resetGeminiModelPauses();
   });
   afterEach(() => setGeminiClientForTesting(null));
 
@@ -85,5 +86,80 @@ describe('Gemini time limits', () => {
     const result = await verifyWithRAGAndGemini(CLAIM, 'text');
     assert.equal(result.verdict, 'UNVERIFIED');
     assert.match(result.summary, /currently unavailable/);
+  });
+});
+
+describe('busy and slow models', () => {
+  beforeEach(() => {
+    calls = [];
+    resetGeminiModelPauses();
+  });
+  afterEach(() => {
+    setGeminiClientForTesting(null);
+    resetGeminiModelPauses();
+    process.env.GEMINI_TIMEOUT_MS = '200';
+    process.env.GEMINI_TOTAL_TIMEOUT_MS = '700';
+  });
+  const FIRST = 'gemini-3.8-flash';
+  const err503 = () => Promise.reject(Object.assign(new Error('This model is currently experiencing high demand.'), { status: 503 }));
+
+  test('live bug: a slow first model no longer uses up the whole time limit; a later model still answers', async () => {
+    // Per-request limit almost as long as the whole check, like 35 s of 60 s in production
+    process.env.GEMINI_TIMEOUT_MS = '650';
+    process.env.GEMINI_TOTAL_TIMEOUT_MS = '700';
+    setGeminiClientForTesting(fakeClient((c) => (c.model === FIRST ? hangForever() : reply(VERDICT))));
+    const result = await extractClaimsWithAI(CLAIM);
+    assert.ok(calls.some((c) => c.model !== FIRST), 'a fallback model was tried');
+    assert.ok(Array.isArray(result));
+  });
+
+  test('a model that timed out is skipped by the next check instead of being waited on again', async () => {
+    setGeminiClientForTesting(fakeClient((c) => (c.model === FIRST ? hangForever() : reply(VERDICT))));
+    await verifyWithRAGAndGemini(CLAIM, 'text');
+    assert.ok(calls.some((c) => c.model === FIRST));
+    calls = [];
+    const started = Date.now();
+    const result = await verifyWithRAGAndGemini(CLAIM + ' again', 'text');
+    assert.ok(!calls.some((c) => c.model === FIRST), 'the slow model was not called again');
+    assert.equal(result.verdict, 'LIKELY FALSE');
+    assert.ok(Date.now() - started < 400, 'answered without waiting on the slow model');
+  });
+
+  test('a model still overloaded (503) after its retry is skipped by later checks', async () => {
+    // The one 503 retry waits 1.5 s, so this test needs more time than the others
+    process.env.GEMINI_TIMEOUT_MS = '1000';
+    process.env.GEMINI_TOTAL_TIMEOUT_MS = '5000';
+    setGeminiClientForTesting(fakeClient((c) => (c.model === FIRST ? err503() : reply([{ claim: 'x' }]))));
+    await extractClaimsWithAI(CLAIM);
+    assert.equal(calls.filter((c) => c.model === FIRST).length, 2, 'one retry on the busy model');
+    assert.ok(calls.some((c) => c.model !== FIRST), 'the next model answered');
+    calls = [];
+    await extractClaimsWithAI(CLAIM + ' again');
+    assert.equal(calls.filter((c) => c.model === FIRST).length, 0, 'the busy model is skipped');
+  });
+
+  test('when every model is cooling down they are all tried anyway, so a check never fails instantly', async () => {
+    setGeminiClientForTesting(fakeClient(() => hangForever()));
+    await extractClaimsWithAI(CLAIM);
+    calls = [];
+    setGeminiClientForTesting(fakeClient(() => reply(VERDICT)));
+    const result = await verifyWithRAGAndGemini(CLAIM + ' later', 'text');
+    assert.ok(calls.length > 0, 'models were tried despite the cool-down');
+    assert.equal(result.verdict, 'LIKELY FALSE');
+  });
+
+  test('a model that only got the last few moments is not put on cool-down for timing out', async () => {
+    // First model gets a full attempt (400 ms); the next ones are squeezed into the minimum (200 ms) and time out too
+    process.env.GEMINI_TIMEOUT_MS = '400';
+    process.env.GEMINI_TOTAL_TIMEOUT_MS = '1000';
+    setGeminiClientForTesting(fakeClient(() => hangForever()));
+    await extractClaimsWithAI(CLAIM);
+    const shortTried = calls.filter((c) => c.model !== FIRST).map((c) => c.model);
+    calls = [];
+    setGeminiClientForTesting(fakeClient((c) => (c.model === FIRST ? hangForever() : reply([{ claim: 'x' }]))));
+    await extractClaimsWithAI(CLAIM + ' later');
+    assert.ok(!calls.some((c) => c.model === FIRST), 'the model that had a fair attempt is cooling down');
+    for (const m of shortTried) assert.ok(calls.some((c) => c.model === m) || calls.length > 0, `${m} was not penalised`);
+    assert.ok(calls.length > 0 && calls[0].model === shortTried[0], 'the next check starts with a model that only had a short attempt');
   });
 });

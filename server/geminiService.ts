@@ -56,6 +56,12 @@ let searchDisabledUntil = 0;
 const unavailableModels = new Set<string>();
 /** Models that answered 429 (quota used up), skipped until this time instead of costing a failed request on every call. */
 const modelPausedUntil = new Map<string, number>();
+/**
+ * Models that were overloaded (503 even after a retry) or too slow (timed out), skipped for GEMINI_OVERLOAD_PAUSE_MS
+ * (default 5 min). Without this every new check waits on the same busy model again and the slow attempts use up the
+ * whole time limit before a working model is reached. If every model is cooling down they are all tried anyway.
+ */
+const modelOverloadedUntil = new Map<string, number>();
 
 /**
  * How long to skip a model after a 429. Daily free-tier limits reset once a day, so an hour avoids hammering them
@@ -72,6 +78,7 @@ export function quotaPauseMs(message: string): number {
 /** Test hook. */
 export function resetGeminiModelPauses() {
   modelPausedUntil.clear();
+  modelOverloadedUntil.clear();
 }
 
 const MAX_INLINE_MEDIA_BYTES = 15 * 1024 * 1024;
@@ -148,6 +155,11 @@ function isTimeoutError(err: any): boolean {
 
 // Below this much remaining budget another attempt is not worth starting (2 s, or less when limits are configured small).
 const minAttemptMs = () => Math.min(2_000, geminiCallTimeoutMs() / 2);
+/** How long a model that was overloaded or too slow is skipped (GEMINI_OVERLOAD_PAUSE_MS, default 5 min). */
+export const geminiOverloadPauseMs = () => envMs('GEMINI_OVERLOAD_PAUSE_MS', 5 * 60_000);
+/** Part of the total time limit kept for later models while a slow one is being tried (a quarter, at most 15 s). */
+// (always a little more than one minimum attempt, so the time kept is really usable)
+const fallbackReserveMs = () => Math.max(minAttemptMs() + 250, Math.min(15_000, geminiTotalTimeoutMs() / 4));
 
 /**
  * Calls Gemini for structured JSON output, walking the model chain and
@@ -165,9 +177,20 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
     return null;
   };
 
-  for (const model of MODEL_CHAIN) {
-    if (unavailableModels.has(model)) continue;
-    if ((modelPausedUntil.get(model) || 0) > Date.now()) continue;
+  const now = Date.now();
+  const available = MODEL_CHAIN.filter((m) => !unavailableModels.has(m) && !((modelPausedUntil.get(m) || 0) > now));
+  const responsive = available.filter((m) => !((modelOverloadedUntil.get(m) || 0) > now));
+  const chain = responsive.length ? responsive : available;
+  const coolDown = (model: string, why: string) => {
+    const ms = geminiOverloadPauseMs();
+    modelOverloadedUntil.set(model, Date.now() + ms);
+    console.warn(`[Gemini] ${model} ${why}; skipping it for ${Math.max(1, Math.round(ms / 60_000))} min.`);
+  };
+
+  for (let idx = 0; idx < chain.length; idx++) {
+    const model = chain[idx];
+    // While other models are still untried, keep part of the time limit for them
+    const laterModels = idx < chain.length - 1;
 
     const groundingOff = /^(0|false|off|no)$/i.test(process.env.GEMINI_SEARCH_GROUNDING?.trim() || '');
     const attempts = useSearch && !groundingOff && Date.now() > searchDisabledUntil ? [true, false] : [false];
@@ -176,7 +199,11 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
       const withSearch = attempts[a];
       const remaining = deadline - Date.now();
       if (remaining < minAttemptMs()) return outOfTime();
-      const attemptMs = Math.min(geminiCallTimeoutMs(), remaining);
+      const attemptMs = Math.min(
+        geminiCallTimeoutMs(),
+        remaining,
+        laterModels ? Math.max(minAttemptMs(), remaining - fallbackReserveMs()) : remaining,
+      );
       try {
         const response = await withGeminiTimeout(attemptMs, (abortSignal) =>
           ai.models.generateContent({
@@ -201,6 +228,8 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
           // A slow grounded call falls back to an ungrounded one; a slow plain call moves to the next model.
           // Search is not disabled globally for a single slow response.
           if (withSearch) continue;
+          // Only a fair attempt counts as "slow": a model squeezed into the last seconds is not put on cool-down
+          if (attemptMs > geminiCallTimeoutMs() / 2) coolDown(model, 'is too slow right now');
           break;
         }
         if (withSearch) {
@@ -221,6 +250,8 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
         if (status === 404) {
           console.warn(`[Gemini] Model ${model} unavailable, trying next model.`);
           unavailableModels.add(model);
+        } else if (status === 503) {
+          coolDown(model, 'is overloaded (503)');
         } else if (status === 429) {
           const pause = quotaPauseMs(String(err?.message || ''));
           modelPausedUntil.set(model, Date.now() + pause);
@@ -1113,6 +1144,11 @@ The video file is too large to send whole, so these are ${keyFrames.length} fram
       case 'likely_real':
         assessment = 'Likely Authentic';
         confidence = c >= 80 ? 'HIGH' : c >= 60 ? 'MEDIUM' : 'LOW';
+        break;
+      case 'no_ai_detected':
+        // Not AI-generated, but authenticity is not established: never presented as "Likely Authentic"
+        assessment = 'Inconclusive';
+        confidence = 'LOW';
         break;
       default:
         assessment = 'Inconclusive';

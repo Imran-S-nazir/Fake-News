@@ -250,3 +250,21 @@ w.release()
     assert.equal(report.verdict, 'inconclusive');
   });
 });
+
+describe('"not AI" is not "real"', () => {
+  const cfg = imagePipelineConfig();
+  const lowAi = { id: 'ai_classifier', status: 'ran', finding: 'supports_real', strength: 'moderate', score: 0.0, details: {} };
+
+  test('live bug: a computer-drawn video with a 0% AI score and no camera data is "No sign of AI generation", not "Likely real"', () => {
+    const r = combineSignals([{ id: 'c2pa', status: 'ran', finding: 'neutral', strength: 'weak', details: {} }, lowAi, { id: 'metadata', status: 'ran', finding: 'neutral', strength: 'weak' }] as any, cfg, 'video');
+    assert.equal(r.verdict, 'no_ai_detected');
+    assert.ok(r.reasons.some((x) => /Nothing confirms a real camera recording/.test(x)), r.reasons.join('|'));
+  });
+
+  test('camera metadata or a clean manipulation check still gives "Likely real"', () => {
+    const cam = combineSignals([lowAi, { id: 'metadata', status: 'ran', finding: 'supports_real', strength: 'moderate' }] as any, cfg, 'image');
+    assert.equal(cam.verdict, 'likely_real');
+    const clean = combineSignals([lowAi, { id: 'manipulation', status: 'ran', finding: 'supports_real', strength: 'moderate', score: 0.1 }] as any, cfg, 'image');
+    assert.equal(clean.verdict, 'likely_real');
+  });
+});

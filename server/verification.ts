@@ -132,7 +132,7 @@ export function applyMediaVerdict(result: VerificationResult, forensics: MediaFo
   // Screenshots, forwards and notices: the verdict is about their text. A "real" (not AI-generated) picture says
   // nothing about whether the text is true, and a detector flag must not hide the fact-check of the claim.
   if (isTextImage(result.imageText)) {
-    if (pipeline?.verdict === 'likely_real') {
+    if (pipeline?.verdict === 'likely_real' || pipeline?.verdict === 'no_ai_detected') {
       pipeline.verdictLabel = 'No sign of AI generation';
       pipeline.reasons.unshift('This image is mostly text. These checks only show whether the picture was AI-generated or edited, not whether its text is true.');
     }

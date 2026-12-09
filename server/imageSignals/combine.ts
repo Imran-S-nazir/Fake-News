@@ -3,6 +3,7 @@ import { ImagePipelineConfig } from './config';
 
 export const VERDICT_LABELS: Record<ImageVerdict, string> = {
   likely_real: 'Likely real',
+  no_ai_detected: 'No sign of AI generation',
   suspicious: 'Suspicious: needs review',
   likely_ai_generated: 'Likely AI-generated',
   inconclusive: 'Inconclusive',
@@ -18,7 +19,11 @@ const pct = (n: number) => `${Math.round(n * 100)}%`;
  *     or a dedicated classifier scores >= aiFake.
  *  2. suspicious: classifier in [aiSuspicious, aiFake), TruFor >= manipulation threshold, Content Credentials
  *     broken by later edits, face-retouching metadata, or the fallback (Gemini) estimate >= aiSuspicious.
- *  3. likely_real: a dedicated classifier scores < aiSuspicious, or trusted Content Credentials record a camera capture.
+ *  3. likely_real: trusted Content Credentials record a camera capture, or a dedicated classifier scores < aiSuspicious
+ *     AND something positively supports a real capture (camera metadata, intact credentials from a trusted signer, or a
+ *     manipulation check that ran clean).
+ *     A low classifier score alone only rules out AI generation: that is no_ai_detected ("No sign of AI generation"),
+ *     never "likely real" (a drawn, rendered or edited picture is not AI-generated either).
  *  4. otherwise inconclusive.
  * Reverse image search never changes the verdict; it only adds context.
  */
@@ -111,7 +116,10 @@ export function combineSignals(
     confidence = Math.max(...bases) + 8 * (bases.length - 1);
     if (bases.length === 1 && fallbackSuspicious) confidence = Math.min(confidence, 55);
   } else if (classifierReal || trustedCapture) {
-    verdict = 'likely_real';
+    // Positive support for a real capture: camera credentials, intact credentials from a trusted signer, camera metadata,
+    // or a manipulation check that ran and found nothing
+    const captureEvidence = trustedCapture || trustedSigned || meta?.finding === 'supports_real' || (!!manip && manip.finding !== 'manipulated');
+    verdict = captureEvidence ? 'likely_real' : 'no_ai_detected';
     const bases: number[] = [];
     if (trustedCapture) {
       bases.push(90);
@@ -134,6 +142,13 @@ export function combineSignals(
       );
     }
     if (meta?.finding === 'supports_real') confidence += 3;
+    if (!captureEvidence) {
+      reasons.push(
+        kind === 'video'
+          ? 'Nothing confirms a real camera recording (no camera metadata or content credentials), so this only rules out AI generation.'
+          : 'Nothing confirms a real camera photo (no camera metadata or content credentials), so this only rules out AI generation.'
+      );
+    }
     if (trustedSigned) {
       confidence += 5;
       reasons.push(`Trusted Content Credentials (${signerName || 'trusted signer'}) are intact: no changes since signing.`);

@@ -12,6 +12,7 @@ const SIGNAL_ICONS: Record<ImageSignalId, React.ElementType> = {
 
 const VERDICT_STYLES: Record<ImageVerdict, { box: string; icon: React.ElementType }> = {
   likely_real: { box: 'bg-emerald-50 dark:bg-emerald-950/40 text-[#15803D] border-emerald-200 dark:border-emerald-800', icon: CheckCircle2 },
+  no_ai_detected: { box: 'bg-sky-50 dark:bg-sky-950/40 text-[#0369A1] dark:text-sky-300 border-sky-200 dark:border-sky-800', icon: HelpCircle },
   suspicious: { box: 'bg-amber-50 dark:bg-amber-950/40 text-[#B45309] border-amber-200 dark:border-amber-800', icon: AlertTriangle },
   likely_ai_generated: { box: 'bg-red-50 dark:bg-rose-950/40 text-[#B91C1C] border-red-200 dark:border-rose-800', icon: Bot },
   inconclusive: { box: 'bg-slate-50 dark:bg-slate-900 text-[#475569] dark:text-slate-300 border-slate-200 dark:border-slate-700', icon: HelpCircle },

@@ -177,7 +177,9 @@ export interface ImageSignalResult {
   durationMs?: number;
 }
 
-export type ImageVerdict = 'likely_real' | 'suspicious' | 'likely_ai_generated' | 'inconclusive';
+/** no_ai_detected: the classifier rules out AI generation, but nothing confirms a real capture (no camera metadata,
+ * signed camera credentials or clean manipulation check), so it is not called "likely real". */
+export type ImageVerdict = 'likely_real' | 'no_ai_detected' | 'suspicious' | 'likely_ai_generated' | 'inconclusive';
 
 export interface ImagePipelineReport {
   verdict: ImageVerdict;
