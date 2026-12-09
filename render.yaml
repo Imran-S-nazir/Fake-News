@@ -1,0 +1,43 @@
+# Render Blueprint: Dashboard → New → Blueprint → choose this GitHub repository.
+# Render builds the Dockerfile on every push to main and keeps the SQLite database on a persistent disk.
+services:
+  - type: web
+    name: truthcheck
+    runtime: docker
+    plan: starter            # paid plan: always on (needed for the Telegram bot) and allows a persistent disk
+    region: singapore        # closest Render region to India
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /api/health
+    disk:
+      name: truthcheck-data
+      mountPath: /data       # TRUTHCHECK_DB_PATH points here, so accounts and history survive redeploys
+      sizeGB: 1
+    envVars:
+      - key: TRUTHCHECK_DB_PATH
+        value: /data/truthcheck.db
+      - key: TRUST_PROXY
+        value: "1"           # Render's proxy sends the real client IP; used by the per-IP check limits
+      - key: JWT_SECRET
+        generateValue: true  # random login-token secret, created once by Render
+      - key: GEMINI_SEARCH_GROUNDING
+        value: "off"
+      - key: ANON_CHECKS_PER_HOUR
+        value: "20"
+      - key: USER_CHECKS_PER_HOUR
+        value: "100"
+      # Secrets: Render asks for these when the Blueprint is created (copy them from your local .env)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: GOOGLE_FACTCHECK_KEY
+        sync: false
+      - key: SIGHTENGINE_API_USER
+        sync: false
+      - key: SIGHTENGINE_API_SECRET
+        sync: false
+      - key: NEWS_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false

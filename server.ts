@@ -17,6 +17,10 @@ async function startServer(initialPort: number = Number(process.env.PORT) || 300
 
   const app = express();
   const httpServer = http.createServer(app);
+  // Behind a hosting proxy (Render, Railway, nginx) the client's IP is in X-Forwarded-For; the per-IP check limits need it.
+  // TRUST_PROXY=1 trusts one proxy hop (set in render.yaml); unset locally, where there is no proxy.
+  const trustProxy = process.env.TRUST_PROXY?.trim();
+  if (trustProxy) app.set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
 
   // JSON and URL-encoded body parsers
   // Uploads arrive as base64 data URLs (4/3 of the file size): 36 MB fits the 25 MB media limit plus the JSON around it

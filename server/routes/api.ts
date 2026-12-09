@@ -23,6 +23,8 @@ import {
 } from '../db';
 import { optionalAuth, requireAuth, AuthenticatedRequest } from './auth';
 import { guardMedia, refundMediaSlotFor } from '../mediaGuard';
+import { guardChecks } from '../checkGuard';
+import { databaseHealth } from '../db';
 import { persistResult, runVerification, applyMediaVerdict } from '../verification';
 import {
   withResultCache,
@@ -49,6 +51,7 @@ apiRouter.get('/health', (req: Request, res: Response) => {
     version: '2.5.0',
     timestamp: new Date().toISOString(),
     geminiConfigured: !!getGeminiAI(),
+    database: databaseHealth(),
     resultCache: resultCacheStats(),
   });
 });
@@ -59,7 +62,7 @@ apiRouter.get('/languages', (req: Request, res: Response) => {
 });
 
 // Claim extraction endpoint
-apiRouter.post('/claims/extract', async (req: Request, res: Response) => {
+apiRouter.post('/claims/extract', optionalAuth, guardChecks, async (req: Request, res: Response) => {
   try {
     const { text, language } = req.body;
     if (!text || typeof text !== 'string') {
@@ -74,7 +77,7 @@ apiRouter.post('/claims/extract', async (req: Request, res: Response) => {
 
 // Universal verification endpoint
 // Text checks stay open; image/video checks need sign-in and are rate limited (they call paid APIs)
-apiRouter.post('/verify', optionalAuth, guardMedia((req) => req.body?.inputType === 'image' || req.body?.inputType === 'video'), async (req: AuthenticatedRequest, res: Response) => {
+apiRouter.post('/verify', optionalAuth, guardMedia((req) => req.body?.inputType === 'image' || req.body?.inputType === 'video'), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { content, inputType, language, claimContext } = req.body;
     if (!content || typeof content !== 'string' || !content.trim()) {
@@ -106,7 +109,7 @@ const aliasRoutes: Array<{ path: string; type: InputType; field: string }> = [
 ];
 for (const route of aliasRoutes) {
   const isMediaRoute = route.type === 'image' || route.type === 'video';
-  apiRouter.post(route.path, optionalAuth, guardMedia(() => isMediaRoute), async (req: AuthenticatedRequest, res: Response) => {
+  apiRouter.post(route.path, optionalAuth, guardMedia(() => isMediaRoute), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const content = req.body[route.field];
       if (!content || typeof content !== 'string') return res.status(400).json({ error: `${route.field} is required` });
@@ -146,7 +149,7 @@ apiRouter.post('/media/forensics', guardMedia(), async (req: AuthenticatedReques
 });
 
 // Social post single scan
-apiRouter.post('/social/scan', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+apiRouter.post('/social/scan', optionalAuth, guardChecks, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { postText, platform, language } = req.body;
     if (!postText || typeof postText !== 'string') return res.status(400).json({ error: 'Post text is required' });
@@ -251,7 +254,7 @@ apiRouter.get('/sources/:id/metrics', (req: Request, res: Response) => {
 });
 
 // WhatsApp / Telegram verification bot endpoint
-apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.mediaUrl), async (req: AuthenticatedRequest, res: Response) => {
+apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.mediaUrl), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { text, mediaType, mediaUrl, language } = req.body;
     if (!text && !mediaUrl) return res.status(400).json({ error: 'Message text or media is required' });

@@ -43,6 +43,26 @@ export interface BookmarkRow {
 
 let dbInstance: DatabaseSync | null = null;
 
+/**
+ * For /api/health: proves the database can be read and written. persistentPath is true when TRUTHCHECK_DB_PATH is set
+ * (in production it should point to a persistent disk, otherwise accounts and history are lost on every redeploy).
+ * The file path itself is not exposed.
+ */
+export function databaseHealth(): { ok: boolean; writable: boolean; persistentPath: boolean; users?: number; error?: string } {
+  const persistentPath = !!process.env.TRUTHCHECK_DB_PATH;
+  try {
+    const db = getDatabase();
+    const users = (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+    db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+      'last_health_check',
+      new Date().toISOString(),
+    );
+    return { ok: true, writable: true, persistentPath, users };
+  } catch (err: any) {
+    return { ok: false, writable: false, persistentPath, error: String(err?.message || err).slice(0, 200) };
+  }
+}
+
 export function getDatabase(): DatabaseSync {
   if (!dbInstance) {
     dbInstance = new DatabaseSync(DB_PATH);
