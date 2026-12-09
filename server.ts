@@ -8,7 +8,7 @@ import { apiRouter } from './server/routes/api';
 import { authRouter } from './server/routes/auth';
 import { getDatabase, databaseTarget } from './server/db';
 import { initAuthSecret } from './server/authService';
-import { startTelegramBot, telegramWebhookHandler, TELEGRAM_WEBHOOK_PATH } from './server/telegramBot';
+import { startTelegramBotWithRetry, telegramWebhookHandler, TELEGRAM_WEBHOOK_PATH } from './server/telegramBot';
 
 import http from 'http';
 
@@ -79,7 +79,7 @@ async function startServer(initialPort: number = Number(process.env.PORT) || 300
       console.log(`  Local URL:  http://localhost:${port}`);
       console.log(`======================================================\n`);
       // Telegram bot (only when TELEGRAM_BOT_TOKEN is set): long polling, so it works without a public URL
-      startTelegramBot().catch((err) => console.warn('[Telegram] failed to start:', err?.message || err));
+      startTelegramBotWithRetry().catch((err) => console.warn('[Telegram] failed to start:', err?.message || err));
     });
 
     httpServer.on('error', (err: any) => {

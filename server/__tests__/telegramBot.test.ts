@@ -26,6 +26,7 @@ const JPEG = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'c2pa', 
 
 let tgCalls: Array<{ method: string; body: any }> = [];
 let webhookInfoUrl = '';
+let failGetMe = 0; // network failures to simulate before getMe works
 let fileSize = JPEG.length;
 let prompts: string[] = [];
 let geminiCalls = 0;
@@ -41,6 +42,10 @@ before(() => {
     const url = String(input);
     if (url.startsWith(`https://api.telegram.org/file/bot${TOKEN}/`)) return new Response(JPEG, { status: 200 });
     const m = url.match(/^https:\/\/api\.telegram\.org\/bot[^/]+\/(\w+)$/);
+    if (m && m[1] === 'getMe' && failGetMe > 0) {
+      failGetMe--;
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } });
+    }
     if (m) {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       tgCalls.push({ method: m[1], body });
@@ -367,5 +372,33 @@ describe('webhook mode (free hosting that sleeps when idle)', () => {
     webhookInfoUrl = 'https://truthcheck.onrender.com/api/telegram/webhook';
     assert.equal(await bot.startTelegramBot(), false);
     assert.ok(!tgCalls.some((c) => c.method === 'deleteWebhook' || c.method === 'getUpdates'));
+  });
+});
+
+describe('starting the bot when Telegram is briefly unreachable', () => {
+  afterEach(() => {
+    delete process.env.TELEGRAM_MODE;
+    delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    failGetMe = 0;
+    bot.stopTelegramBot();
+  });
+
+  test('live bug: "fetch failed" at boot is retried until the bot starts', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://truthcheck.example.com';
+    failGetMe = 2;
+    await bot.startTelegramBotWithRetry([20, 20], 20);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(failGetMe, 0, 'both failures were retried');
+    assert.ok(tgCalls.some((c) => c.method === 'setWebhook'), 'the bot started after the network came back');
+  });
+
+  test('configuration problems are not retried', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    process.env.TELEGRAM_WEBHOOK_BASE_URL = 'http://not-https.example.com';
+    await bot.startTelegramBotWithRetry([20, 20], 20);
+    const callsAfterFirst = tgCalls.filter((c) => c.method === 'getMe').length;
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(tgCalls.filter((c) => c.method === 'getMe').length, callsAfterFirst, 'no further attempts');
   });
 });

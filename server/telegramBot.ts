@@ -488,6 +488,28 @@ async function registerCommands() {
   }).catch(() => {});
 }
 
+let lastStartNetworkError = false;
+let retryTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Starts the bot and, when Telegram could not be reached (network error at boot), keeps retrying: after 10 s, 30 s,
+ * 1 min, then every 5 min. Configuration problems (no token, bad token, webhook used elsewhere) are not retried.
+ */
+export async function startTelegramBotWithRetry(delaysMs: number[] = [10_000, 30_000, 60_000], repeatMs = 5 * 60_000): Promise<void> {
+  let attempt = 0;
+  const tryOnce = async () => {
+    lastStartNetworkError = false;
+    const ok = await startTelegramBot();
+    if (ok || !lastStartNetworkError) return;
+    const wait = attempt < delaysMs.length ? delaysMs[attempt] : repeatMs;
+    attempt++;
+    console.warn(`[Telegram] will try to start again in ${Math.round(wait / 1000)} s.`);
+    retryTimer = setTimeout(() => void tryOnce(), wait);
+    retryTimer.unref?.();
+  };
+  await tryOnce();
+}
+
 export async function startTelegramBot(): Promise<boolean> {
   if (!process.env.TELEGRAM_BOT_TOKEN?.trim()) return false;
   if (!telegramConfigured()) {
@@ -521,7 +543,10 @@ export async function startTelegramBot(): Promise<boolean> {
     }
     await registerCommands();
   } catch (err: any) {
-    console.warn(`[Telegram] could not start: ${err?.message || err}`);
+    const code = err?.cause?.code || err?.cause?.message;
+    console.warn(`[Telegram] could not start: ${err?.message || err}${code ? ` (${code})` : ''}`);
+    // A network error (not an answer from Telegram) is usually temporary: startTelegramBotWithRetry tries again
+    lastStartNetworkError = !(err instanceof TelegramError);
     return false;
   }
   running = true;
@@ -569,6 +594,8 @@ async function pollLoop() {
 }
 
 export function stopTelegramBot() {
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
   running = false;
   pollAbort?.abort();
 }
