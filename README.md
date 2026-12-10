@@ -100,8 +100,17 @@ check is never presented as near-certain.
 **Access and cost control:** image and video checks need a signed-in user on every route that runs them
 (`/api/media/forensics`, `/api/verify` and `/api/analyze/image|video` with media, `/api/bot/message` with an attachment).
 They are rate limited per user (default 20 per hour) and server-wide (default 200 per hour); over the limit the API
-returns `429` with `Retry-After`. Text checks are unchanged. Counters are in memory, so they reset on restart and are
-per process (move them to Redis if you run several instances).
+returns `429` with `Retry-After`. Text, link and post checks have their own hourly limits (`ANON_CHECKS_PER_HOUR`
+per visitor IP, default 20; `USER_CHECKS_PER_HOUR` per account, default 100).
+
+**Sign-in protection:** after `LOGIN_FAILURES_PER_EMAIL` failed logins for one e-mail (default 10) or
+`LOGIN_FAILURES_PER_IP` from one address (default 30) within 15 minutes, login answers `429` with `Retry-After` until the
+oldest failure is 15 minutes old, even with the right password. Unknown e-mails are counted the same way, so the lock does
+not reveal which accounts exist, and locked requests are refused before any password hashing. A successful login clears
+that e-mail's count. New accounts are limited to `REGISTRATIONS_PER_IP_PER_HOUR` per address (default 10).
+
+All these counters are in memory, so they reset on restart and are per process (move them to Redis if you run several
+instances).
 
 **Privacy:** when their keys are set, images are sent to Sightengine/Hive and Google Cloud Vision. Gemini already receives them.
 

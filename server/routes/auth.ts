@@ -21,8 +21,16 @@ import {
   initAuthSecret,
 } from '../authService';
 import { asyncHandler } from '../asyncHandler';
+import { loginLockedFor, recordLoginFailure, recordLoginSuccess, takeRegistrationSlot, minutesText } from '../loginGuard';
 
 export const authRouter = Router();
+
+const clientIp = (req: Request) => req.ip || req.socket.remoteAddress || 'unknown';
+
+function tooMany(res: Response, seconds: number, message: string) {
+  res.setHeader('Retry-After', String(seconds));
+  return res.status(429).json({ error: `${message} Try again in ${minutesText(seconds)}.` });
+}
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -85,6 +93,9 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
 
+    const wait = takeRegistrationSlot(clientIp(req));
+    if (wait) return tooMany(res, wait, 'Too many new accounts from this network.');
+
     await initAuthSecret();
     const existing = await findUserByEmail(email.trim());
     if (existing) {
@@ -124,21 +135,29 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (!email || !password || typeof email !== 'string' || typeof password !== 'string') {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
+
+    // Refuse locked e-mails and networks before any password hashing.
+    const ip = clientIp(req);
+    const wait = loginLockedFor(email, ip);
+    if (wait) return tooMany(res, wait, 'Too many failed sign-in attempts.');
 
     await initAuthSecret();
     const user = await findUserByEmail(email.trim());
     if (!user) {
       await burnPasswordCheck(password);
+      recordLoginFailure(email, ip);
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     const isValid = await verifyPassword(password, user.password_hash);
     if (!isValid) {
+      recordLoginFailure(email, ip);
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
+    recordLoginSuccess(email);
 
     // Upgrade an old or weaker hash now that we have the correct password. A failure here must not block login.
     if (needsRehash(user.password_hash)) {
