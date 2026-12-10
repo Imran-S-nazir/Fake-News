@@ -8,10 +8,13 @@ import {
   removeBookmark,
   getBookmarksForUser,
   canUserAccessVerification,
+  updatePasswordHash,
 } from '../db';
 import {
   hashPassword,
   verifyPassword,
+  needsRehash,
+  burnPasswordCheck,
   generateToken,
   verifyToken,
   toPublicUser,
@@ -92,7 +95,7 @@ authRouter.post('/register', async (req: Request, res: Response) => {
       id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: name.trim(),
       email: email.trim().toLowerCase(),
-      password_hash: hashPassword(password),
+      password_hash: await hashPassword(password),
       role: role || 'Fact-Checking Member',
       avatar_url: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name.trim())}&backgroundColor=0f766e`,
       created_at: new Date().toISOString(),
@@ -128,12 +131,22 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     await initAuthSecret();
     const user = await findUserByEmail(email.trim());
     if (!user) {
+      await burnPasswordCheck(password);
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    const isValid = verifyPassword(password, user.password_hash);
+    const isValid = await verifyPassword(password, user.password_hash);
     if (!isValid) {
       return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    // Upgrade an old or weaker hash now that we have the correct password. A failure here must not block login.
+    if (needsRehash(user.password_hash)) {
+      try {
+        await updatePasswordHash(user.id, await hashPassword(password));
+      } catch (err: any) {
+        console.warn('[Auth] Could not upgrade a stored password hash:', err?.message || err);
+      }
     }
 
     const token = generateToken({

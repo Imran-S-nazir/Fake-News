@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { findUserByEmail, findUserById, createUser, getOrCreateSetting, UserRow } from './db';
+import { promisify } from 'node:util';
+import { getOrCreateSetting, UserRow } from './db';
 
 // Values that have been published (old built-in default, .env.example placeholder). Anyone could forge tokens with them.
 const PUBLISHED_SECRETS = new Set(['truthcheck-secure-auth-secret-key-2026', 'change-me-to-a-long-random-string']);
@@ -43,22 +44,76 @@ export interface PublicUser {
   createdAt: string;
 }
 
-// Hash password with salt using PBKDF2
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
-  return `${salt}:${hash}`;
+// Password hashing: PBKDF2-HMAC-SHA512 with a random 16-byte salt.
+// New hashes look like "pbkdf2-sha512$210000$<salt>$<hash>" (base64url). The round count is stored with each hash,
+// so it can be raised later without breaking old passwords. 210,000 rounds is the OWASP Password Storage Cheat Sheet
+// minimum for PBKDF2-HMAC-SHA512. Older accounts have "<hex salt>:<hex hash>" made with 10,000 rounds; they still
+// log in, and their hash is upgraded on that successful login (see needsRehash).
+const HASH_SCHEME = 'pbkdf2-sha512';
+export const PASSWORD_HASH_ITERATIONS = 210_000;
+const LEGACY_ITERATIONS = 10_000;
+const MAX_ITERATIONS = 10_000_000; // refuse absurd values from a corrupted row instead of hanging the server
+const KEY_LENGTH = 64;
+// Async pbkdf2 runs in Node's thread pool, so a slow free-tier CPU doesn't freeze other requests during a login.
+const pbkdf2 = promisify(crypto.pbkdf2);
+
+interface ParsedHash {
+  iterations: number;
+  salt: Buffer | string; // legacy hashes used the hex salt text itself as the salt
+  hash: Buffer;
+  legacy: boolean;
 }
 
-export function verifyPassword(password: string, combinedHash: string): boolean {
+function parseHash(stored: string): ParsedHash | null {
+  if (typeof stored !== 'string') return null;
+  if (stored.startsWith(HASH_SCHEME + '$')) {
+    const parts = stored.split('$');
+    if (parts.length !== 4) return null;
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 1 || iterations > MAX_ITERATIONS) return null;
+    const salt = Buffer.from(parts[2], 'base64url');
+    const hash = Buffer.from(parts[3], 'base64url');
+    if (salt.length === 0 || hash.length !== KEY_LENGTH) return null;
+    return { iterations, salt, hash, legacy: false };
+  }
+  const [salt, hex, extra] = stored.split(':');
+  if (!salt || !hex || extra !== undefined || !/^[0-9a-f]+$/i.test(hex)) return null;
+  const hash = Buffer.from(hex, 'hex');
+  if (hash.length !== KEY_LENGTH) return null;
+  return { iterations: LEGACY_ITERATIONS, salt, hash, legacy: true };
+}
+
+export async function hashPassword(password: string, iterations = PASSWORD_HASH_ITERATIONS): Promise<string> {
+  const salt = crypto.randomBytes(16);
+  const hash = await pbkdf2(password, salt, iterations, KEY_LENGTH, 'sha512');
+  return `${HASH_SCHEME}$${iterations}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   try {
-    const [salt, originalHash] = combinedHash.split(':');
-    if (!salt || !originalHash) return false;
-    const testHash = crypto.pbkdf2Sync(password, salt, 10000, 64, 'sha512').toString('hex');
-    return crypto.timingSafeEqual(Buffer.from(testHash, 'hex'), Buffer.from(originalHash, 'hex'));
+    const parsed = parseHash(stored);
+    if (!parsed || typeof password !== 'string') return false;
+    const test = await pbkdf2(password, parsed.salt, parsed.iterations, KEY_LENGTH, 'sha512');
+    return crypto.timingSafeEqual(test, parsed.hash);
   } catch {
     return false;
   }
+}
+
+/** True when a stored hash is in the old format or uses fewer rounds than today's setting. */
+export function needsRehash(stored: string): boolean {
+  const parsed = parseHash(stored);
+  return !parsed || parsed.legacy || parsed.iterations < PASSWORD_HASH_ITERATIONS;
+}
+
+let dummyHash: Promise<string> | null = null;
+/**
+ * Runs a full-cost password check against a throwaway hash. Login calls it when the email is unknown, so an
+ * unknown email takes as long as a wrong password and response times don't reveal which emails have accounts.
+ */
+export async function burnPasswordCheck(password: unknown): Promise<void> {
+  dummyHash ??= hashPassword(crypto.randomBytes(16).toString('hex'));
+  await verifyPassword(typeof password === 'string' ? password : '', await dummyHash);
 }
 
 // Lightweight token sign / verify using HMAC SHA256

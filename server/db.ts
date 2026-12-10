@@ -179,6 +179,11 @@ export async function createUser(user: UserRow): Promise<void> {
   );
 }
 
+/** Replaces a user's stored password hash (used to upgrade old hashes after a successful login). */
+export async function updatePasswordHash(userId: string, passwordHash: string): Promise<void> {
+  await run('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, userId]);
+}
+
 // Verification Helpers
 export async function saveVerification(row: VerificationRow): Promise<void> {
   await run(
