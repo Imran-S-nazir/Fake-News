@@ -1,6 +1,7 @@
 // Must be the first import so env vars exist before other modules read them
 import 'dotenv/config';
 
+import dns from 'node:dns';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -11,6 +12,9 @@ import { initAuthSecret } from './server/authService';
 import { startTelegramBotWithRetry, telegramWebhookHandler, TELEGRAM_WEBHOOK_PATH } from './server/telegramBot';
 
 import http from 'http';
+
+// Prefer IPv4 when a host has both: some hosting networks have no IPv6 route, so IPv6 connections just time out
+dns.setDefaultResultOrder('ipv4first');
 
 async function startServer(initialPort: number = Number(process.env.PORT) || 3001) {
   // Connect to the database (local SQLite file, or Turso when TURSO_DATABASE_URL is set), create the tables and load

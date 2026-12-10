@@ -26,6 +26,7 @@ import { guardMedia, refundMediaSlotFor } from '../mediaGuard';
 import { guardChecks } from '../checkGuard';
 import { asyncHandler } from '../asyncHandler';
 import { databaseHealth } from '../db';
+import { telegramStatus } from '../telegramBot';
 import { persistResult, runVerification, applyMediaVerdict } from '../verification';
 import {
   withResultCache,
@@ -55,6 +56,7 @@ apiRouter.get('/health', asyncHandler(async (req: Request, res: Response) => {
     geminiConfigured: !!getGeminiAI(),
     database,
     resultCache,
+    telegram: telegramStatus(),
   });
 }));
 

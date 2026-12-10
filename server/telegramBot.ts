@@ -17,7 +17,11 @@ import { SUPPORTED_LANGUAGES } from '../src/data/knowledgeBase';
  * TELEGRAM_RATE_LIMIT_PER_USER (checks per user per hour, default 20).
  */
 
-const API = 'https://api.telegram.org';
+/**
+ * Telegram Bot API address. Some hosting networks cannot reach api.telegram.org (connections time out); then point
+ * TELEGRAM_API_BASE_URL at a relay that forwards to it (e.g. a Cloudflare Worker, see README).
+ */
+const apiBase = () => (process.env.TELEGRAM_API_BASE_URL?.trim() || 'https://api.telegram.org').replace(/\/+$/, '');
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 const MAX_CONCURRENT = 3;
 /** A check that runs longer than this is reported as timed out, so "Checking…" never stays forever. */
@@ -38,7 +42,7 @@ class TelegramError extends Error {
 }
 
 async function tg<T = any>(method: string, body: Record<string, unknown> = {}, timeoutMs = 15000): Promise<T> {
-  const res = await fetch(`${API}/bot${token()}/${method}`, {
+  const res = await fetch(`${apiBase()}/bot${token()}/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -210,7 +214,7 @@ async function downloadFile(fileId: string): Promise<Buffer> {
   const file = await tg<{ file_path?: string; file_size?: number }>('getFile', { file_id: fileId });
   if (!file.file_path) throw new Error('Telegram did not return a file path');
   if (file.file_size && file.file_size > MAX_DOWNLOAD_BYTES) throw new Error('too large');
-  const res = await fetch(`${API}/file/bot${token()}/${file.file_path}`, { signal: AbortSignal.timeout(60000) });
+  const res = await fetch(`${apiBase()}/file/bot${token()}/${file.file_path}`, { signal: AbortSignal.timeout(60000) });
   if (!res.ok) throw new Error(`file download failed (${res.status})`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > MAX_DOWNLOAD_BYTES) throw new Error('too large');
@@ -489,6 +493,12 @@ async function registerCommands() {
 }
 
 let lastStartNetworkError = false;
+let lastStartError = '';
+
+/** For /api/health: whether the bot runs, in which mode, and the last start-up error (never the token). */
+export function telegramStatus(): { configured: boolean; mode: 'webhook' | 'polling'; running: boolean; lastError?: string } {
+  return { configured: telegramConfigured(), mode: telegramMode(), running, ...(lastStartError && !running ? { lastError: lastStartError } : {}) };
+}
 let retryTimer: NodeJS.Timeout | null = null;
 
 /**
@@ -544,7 +554,8 @@ export async function startTelegramBot(): Promise<boolean> {
     await registerCommands();
   } catch (err: any) {
     const code = err?.cause?.code || err?.cause?.message;
-    console.warn(`[Telegram] could not start: ${err?.message || err}${code ? ` (${code})` : ''}`);
+    lastStartError = `${err?.message || err}${code ? ` (${code})` : ''}`.replace(token(), '<token>').slice(0, 200);
+    console.warn(`[Telegram] could not start: ${lastStartError}`);
     // A network error (not an answer from Telegram) is usually temporary: startTelegramBotWithRetry tries again
     lastStartNetworkError = !(err instanceof TelegramError);
     return false;
@@ -561,7 +572,7 @@ async function pollLoop() {
   while (running) {
     pollAbort = new AbortController();
     try {
-      const res = await fetch(`${API}/bot${token()}/getUpdates`, {
+      const res = await fetch(`${apiBase()}/bot${token()}/getUpdates`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ offset, timeout: 30, allowed_updates: ['message'] }),

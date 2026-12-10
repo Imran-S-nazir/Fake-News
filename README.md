@@ -63,6 +63,11 @@ Render's **free** plan. The free plan has no persistent disk and sleeps after 15
 5. Redeploy once (**Manual Deploy**) and run the check again: it must sign in to the same test account, which proves the
    data is kept.
 
+If the log shows `[Telegram] could not start: fetch failed (ETIMEDOUT)`, the host's network cannot reach
+api.telegram.org (`/api/health` shows it under `telegram.lastError`). Deploy the relay in `telegram-relay/worker.js` on
+Cloudflare Workers (free): create a Worker, paste the file, add a variable `BOT_ID` = the number before the `:` in your bot
+token, deploy, then set `TELEGRAM_API_BASE_URL=https://<worker>.<you>.workers.dev` in Render.
+
 Free-plan limits: the first request after 15 idle minutes takes about a minute (the server wakes up), the instance has
 512 MB of memory (very large videos may fail), and Render gives a limited number of free instance hours per month.
 Once the bot uses the webhook, a local server with the same bot token will not poll (it would remove the webhook);

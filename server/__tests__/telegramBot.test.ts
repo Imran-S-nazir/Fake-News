@@ -402,3 +402,43 @@ describe('starting the bot when Telegram is briefly unreachable', () => {
     assert.equal(tgCalls.filter((c) => c.method === 'getMe').length, callsAfterFirst, 'no further attempts');
   });
 });
+
+describe('Telegram API relay and status', () => {
+  afterEach(() => {
+    delete process.env.TELEGRAM_API_BASE_URL;
+    delete process.env.TELEGRAM_MODE;
+    delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    bot.stopTelegramBot();
+  });
+
+  test('TELEGRAM_API_BASE_URL sends every Bot API call through the relay', async () => {
+    process.env.TELEGRAM_API_BASE_URL = 'https://relay.example.workers.dev/';
+    const seen: string[] = [];
+    const stub = globalThis.fetch;
+    globalThis.fetch = (async (input: any) => {
+      seen.push(String(input));
+      return new Response(JSON.stringify({ ok: true, result: { username: 'TruthCheckTestBot' } }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      process.env.TELEGRAM_MODE = 'webhook';
+      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://truthcheck.example.com';
+      await bot.startTelegramBot();
+    } finally {
+      globalThis.fetch = stub;
+    }
+    assert.ok(seen.length > 0 && seen.every((u) => u.startsWith(`https://relay.example.workers.dev/bot${TOKEN}/`)), seen.join(' '));
+  });
+
+  test('the status reports the mode and the last start-up error, never the token', async () => {
+    process.env.TELEGRAM_MODE = 'webhook';
+    process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://truthcheck.example.com';
+    failGetMe = 1;
+    await bot.startTelegramBot();
+    const st = bot.telegramStatus();
+    assert.equal(st.mode, 'webhook');
+    assert.equal(st.running, false);
+    assert.match(st.lastError || '', /fetch failed \(ETIMEDOUT\)/);
+    assert.ok(!JSON.stringify(st).includes(TOKEN));
+    failGetMe = 0;
+  });
+});
