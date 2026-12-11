@@ -80,6 +80,8 @@ export interface SafeFetchOptions {
   /** Largest body accepted, after decompression. */
   maxBytes?: number;
   maxRedirects?: number;
+  /** Return as soon as the final status code is known, without reading the body (body is empty). */
+  statusOnly?: boolean;
   /** Test hook only: decides which resolved addresses may be connected to. Default: public addresses only. */
   allowAddress?: (address: string) => boolean;
 }
@@ -157,6 +159,10 @@ function requestOnce(
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
           return resolve({ status, location: res.headers.location, contentType, body: Buffer.alloc(0) });
+        }
+        if (opts.statusOnly) {
+          res.destroy();
+          return resolve({ status, contentType, body: Buffer.alloc(0) });
         }
         const declared = Number(res.headers['content-length'] || 0);
         if (declared > opts.maxBytes) {

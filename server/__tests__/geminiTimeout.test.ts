@@ -6,7 +6,8 @@ process.env.GEMINI_TIMEOUT_MS = '200';
 process.env.GEMINI_TOTAL_TIMEOUT_MS = '700';
 delete process.env.GEMINI_API_KEY;
 
-const { verifyWithRAGAndGemini, extractClaimsWithAI, setGeminiClientForTesting, resetGeminiModelPauses } = await import('../geminiService');
+const { verifyWithRAGAndGemini, extractClaimsWithAI, setGeminiClientForTesting, resetGeminiModelPauses, orderModelsByRecentSuccess, MODEL_CHAIN_FOR_TESTS } = await import('../geminiService');
+const lastModel = MODEL_CHAIN_FOR_TESTS[MODEL_CHAIN_FOR_TESTS.length - 1];
 
 type Call = { model: string; grounded: boolean; signal?: AbortSignal };
 let calls: Call[] = [];
@@ -161,5 +162,35 @@ describe('busy and slow models', () => {
     assert.ok(!calls.some((c) => c.model === FIRST), 'the model that had a fair attempt is cooling down');
     for (const m of shortTried) assert.ok(calls.some((c) => c.model === m) || calls.length > 0, `${m} was not penalised`);
     assert.ok(calls.length > 0 && calls[0].model === shortTried[0], 'the next check starts with a model that only had a short attempt');
+  });
+});
+
+describe('model order', () => {
+  beforeEach(() => {
+    calls = [];
+    resetGeminiModelPauses();
+  });
+  afterEach(() => setGeminiClientForTesting(null));
+
+  test('after only the last model answers, the next check tries that model first', async () => {
+    const failure = Object.assign(new Error('internal error'), { status: 500 });
+    setGeminiClientForTesting(
+      fakeClient((call) => {
+        // Only the last model in the chain works
+        return call.model === lastModel ? reply([{ claim: 'c', entities: [], claimType: 'Historical', verifiability: 'Verifiable' }]) : Promise.reject(failure);
+      }),
+    );
+    await extractClaimsWithAI(CLAIM);
+    const firstRun = calls.map((c) => c.model);
+    assert.equal(firstRun[firstRun.length - 1], lastModel, 'the working model answered at the end of the chain');
+    assert.ok(firstRun.length > 1);
+
+    calls = [];
+    await extractClaimsWithAI(CLAIM);
+    assert.deepEqual(calls.map((c) => c.model), [lastModel], 'the second check goes straight to the working model');
+  });
+
+  test('orderModelsByRecentSuccess keeps the normal order when nothing answered recently', () => {
+    assert.deepEqual(orderModelsByRecentSuccess(['a', 'b', 'c']), ['a', 'b', 'c']);
   });
 });

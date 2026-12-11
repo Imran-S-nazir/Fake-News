@@ -160,6 +160,24 @@ describe('verification results', () => {
   });
 });
 
+describe('links to internal addresses', () => {
+  afterEach(() => setGeminiClientForTesting(null));
+
+  for (const url of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:3001/api/health', 'http://localhost/admin', 'http://10.0.0.1/']) {
+    test(`${url} is refused with a clear message and never sent to the AI`, async () => {
+      let aiCalls = 0;
+      setGeminiClientForTesting({ models: { generateContent: async () => { aiCalls++; return { text: '{"verdict":"LIKELY TRUE"}' }; } } } as any);
+      const r = await verifyWithRAGAndGemini(url, 'url', 'en');
+      assert.equal(aiCalls, 0);
+      assert.equal(r.verdict, 'UNVERIFIED');
+      assert.equal(r.confidence, 'LOW');
+      assert.match(r.summary, /private, local or internal network address/);
+      assert.ok(r.limitations.some((l) => /could not be downloaded.*private or internal/i.test(l)));
+      assert.equal(r.supporting_evidence.length + r.contradicting_evidence.length, 0);
+    });
+  }
+});
+
 describe('API', () => {
   let server: Server;
   let base: string;

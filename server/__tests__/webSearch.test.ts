@@ -262,7 +262,7 @@ describe('verification uses live web evidence', () => {
   test('a URL whose page cannot be downloaded says so in the limitations', async () => {
     process.env.GEMINI_SEARCH_GROUNDING = 'off';
     setGeminiClientForTesting(fakeGemini({ verdict: 'UNVERIFIED', confidence: 'LOW', claim: 'x', summary: 's' }));
-    const result = await verifyWithRAGAndGemini('http://169.254.169.254/latest/meta-data/', 'url');
+    const result = await verifyWithRAGAndGemini('https://news-page-that-does-not-exist.invalid/article', 'url');
     assert.ok(result.limitations.some((l) => /could not be downloaded/.test(l)), JSON.stringify(result.limitations));
     assert.match(prompts[0], /could not be fetched/);
   });
@@ -270,7 +270,7 @@ describe('verification uses live web evidence', () => {
   test('an unreadable URL with no supporting source is never given a true/false verdict', async () => {
     process.env.GEMINI_SEARCH_GROUNDING = 'off';
     setGeminiClientForTesting(fakeGemini({ verdict: 'LIKELY TRUE', confidence: 'HIGH', claim: 'x', summary: 's' }));
-    const result = await verifyWithRAGAndGemini('http://169.254.169.254/latest/meta-data/', 'url');
+    const result = await verifyWithRAGAndGemini('https://news-page-that-does-not-exist.invalid/article', 'url');
     assert.deepEqual([result.verdict, result.confidence], ['UNVERIFIED', 'LOW']);
     assert.ok(result.limitations.some((l) => /suggested "LIKELY TRUE", but the page could not be read/.test(l)));
   });

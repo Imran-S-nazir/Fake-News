@@ -10,7 +10,7 @@ import {
   extractFactCheckApiVerifications,
   dedupeVerifications,
 } from '../sourceVerification';
-import { extractNewsApiArticles } from '../sourceArticles';
+import { extractNewsApiArticles, fetchTavilyArticles } from '../sourceArticles';
 import {
   getVerifications,
   getVerificationById,
@@ -319,7 +319,7 @@ apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.med
 // ====================== Real-Time Sources Intelligence Endpoints ======================
 
 // 1. Recent Articles by Source Domain
-// Only real articles from NewsAPI are returned. When none are available the response says why
+// Only real articles are returned: NewsAPI first, then a Tavily news search of the site. When none are available the response says why
 // (status) instead of substituting generated headlines, dates or images.
 apiRouter.get('/sources/:domain/articles', async (req: Request, res: Response) => {
   try {
@@ -331,50 +331,63 @@ apiRouter.get('/sources/:domain/articles', async (req: Request, res: Response) =
     res.set('Cache-Control', 'no-store');
 
     const apiKey = process.env.NEWS_API_KEY?.trim();
-    if (!apiKey) {
+    const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+    if (!apiKey && !tavilyKey) {
       return res.json({
         success: true,
         articles: [],
         source: 'none',
         status: 'not_configured',
-        message: 'Live article feed is not configured (NEWS_API_KEY missing).',
+        message: 'Live article feed is not configured (set NEWS_API_KEY or TAVILY_API_KEY).',
       });
     }
 
-    let data: any;
-    try {
-      const params = new URLSearchParams({
-        domains: cleanDomain,
-        pageSize: String(limit),
-        sortBy: 'publishedAt',
-        language: 'en',
-        apiKey,
-      });
-      const fetchRes = await fetch(`https://newsapi.org/v2/everything?${params.toString()}`);
-      data = await fetchRes.json().catch(() => null);
-      if (!fetchRes.ok || data?.status === 'error') {
-        throw new Error(data?.message || `NewsAPI responded with HTTP ${fetchRes.status}`);
+    // 1) NewsAPI. It does not index many Indian publishers, so an empty answer falls through to Tavily.
+    let newsApiFailed = false;
+    if (apiKey) {
+      try {
+        const params = new URLSearchParams({ domains: cleanDomain, pageSize: String(limit), sortBy: 'publishedAt', language: 'en', apiKey });
+        const fetchRes = await fetch(`https://newsapi.org/v2/everything?${params.toString()}`, { signal: AbortSignal.timeout(10_000) });
+        const data = await fetchRes.json().catch(() => null);
+        if (!fetchRes.ok || data?.status === 'error') {
+          throw new Error(data?.message || `NewsAPI responded with HTTP ${fetchRes.status}`);
+        }
+        const articles = extractNewsApiArticles(data?.articles, cleanDomain).slice(0, limit);
+        if (articles.length) return res.json({ success: true, articles, source: 'newsapi_live', status: 'ok' });
+      } catch (apiErr: any) {
+        newsApiFailed = true;
+        console.warn('[NewsAPI] request failed:', apiErr?.message || apiErr);
       }
-    } catch (apiErr: any) {
-      console.warn('[NewsAPI] request failed:', apiErr?.message || apiErr);
+    }
+
+    // 2) Tavily news search limited to this site (last 30 days)
+    let tavilyFailed = false;
+    if (tavilyKey) {
+      try {
+        const articles = await fetchTavilyArticles(cleanDomain, limit, tavilyKey);
+        if (articles.length) return res.json({ success: true, articles, source: 'tavily_news', status: 'ok' });
+      } catch (err: any) {
+        tavilyFailed = true;
+        console.warn('[Articles] Tavily news search failed:', err?.message || err);
+      }
+    }
+
+    // Every configured feed failed to answer: say so instead of showing placeholders
+    if ((!apiKey || newsApiFailed) && (!tavilyKey || tavilyFailed)) {
       return res.status(502).json({
         success: false,
         articles: [],
-        source: 'newsapi_live',
+        source: apiKey ? 'newsapi_live' : 'tavily_news',
         status: 'unavailable',
         message: 'The live article feed could not be reached. No articles are shown rather than placeholders.',
       });
     }
-
-    const articles = extractNewsApiArticles(data?.articles, cleanDomain).slice(0, limit);
     res.json({
       success: true,
-      articles,
-      source: 'newsapi_live',
-      status: articles.length > 0 ? 'ok' : 'no_results',
-      ...(articles.length === 0 && {
-        message: `NewsAPI has no recent articles for ${cleanDomain}. NewsAPI does not index every publisher, so this does not mean the source published nothing.`,
-      }),
+      articles: [],
+      source: tavilyKey ? 'tavily_news' : 'newsapi_live',
+      status: 'no_results',
+      message: `No articles from ${cleanDomain} in the last 30 days were found. News feeds do not index every publisher, so this does not mean the source published nothing.`,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, message: 'Failed to fetch articles', error: err.message });

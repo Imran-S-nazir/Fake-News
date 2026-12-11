@@ -15,7 +15,7 @@ import { getDatabase } from './db';
  */
 
 // 2: images are now fact-checked on the text they contain
-export const CACHE_VERSION = 5;
+export const CACHE_VERSION = 7;
 const MAX_VALUE_BYTES = 5 * 1024 * 1024;
 
 function hours(name: string, fallback: number): number {

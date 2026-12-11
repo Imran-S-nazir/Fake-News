@@ -12,6 +12,7 @@ import {
 } from '../src/types';
 import { LoadedMedia, loadMedia, readJpegExif, isHttpUrl } from './mediaUtils';
 import { safeFetch } from './safeFetch';
+import { dropDeadLinks } from './linkCheck';
 import { runForensicWorker } from './forensicWorker';
 import { collectImageSignals, buildImagePipelineReport, collectVideoSignals, buildVideoPipelineReport, keyFramesFromWorker } from './imageSignals';
 import { imagePipelineConfig } from './imageSignals/config';
@@ -51,6 +52,9 @@ const MODEL_CHAIN = Array.from(
   ].filter(Boolean) as string[])
 );
 
+/** The model chain in its normal order (for tests). */
+export const MODEL_CHAIN_FOR_TESTS: readonly string[] = MODEL_CHAIN;
+
 // Google Search grounding has its own quota; when it fails we skip it for a while instead of paying a failed call each time.
 let searchDisabledUntil = 0;
 const unavailableModels = new Set<string>();
@@ -62,6 +66,22 @@ const modelPausedUntil = new Map<string, number>();
  * whole time limit before a working model is reached. If every model is cooling down they are all tried anyway.
  */
 const modelOverloadedUntil = new Map<string, number>();
+/**
+ * When each model last answered. Models that answered within RECENT_OK_MS are tried first, most recent first, so when
+ * only one model is working new checks go straight to it instead of spending the time limit on the failing ones
+ * ahead of it. After that window the normal order (best model first) is tried again.
+ */
+const modelLastOkAt = new Map<string, number>();
+const RECENT_OK_MS = 10 * 60_000;
+
+/** The model chain with recently working models moved to the front (stable otherwise). Exported for tests. */
+export function orderModelsByRecentSuccess(models: string[], now = Date.now()): string[] {
+  const recent = (m: string) => {
+    const t = modelLastOkAt.get(m) || 0;
+    return now - t < RECENT_OK_MS ? t : 0;
+  };
+  return [...models].sort((a, b) => recent(b) - recent(a));
+}
 
 /**
  * How long to skip a model after a 429. Daily free-tier limits reset once a day, so an hour avoids hammering them
@@ -79,6 +99,7 @@ export function quotaPauseMs(message: string): number {
 export function resetGeminiModelPauses() {
   modelPausedUntil.clear();
   modelOverloadedUntil.clear();
+  modelLastOkAt.clear();
 }
 
 const MAX_INLINE_MEDIA_BYTES = 15 * 1024 * 1024;
@@ -180,7 +201,7 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
   const now = Date.now();
   const available = MODEL_CHAIN.filter((m) => !unavailableModels.has(m) && !((modelPausedUntil.get(m) || 0) > now));
   const responsive = available.filter((m) => !((modelOverloadedUntil.get(m) || 0) > now));
-  const chain = responsive.length ? responsive : available;
+  const chain = orderModelsByRecentSuccess(responsive.length ? responsive : available, now);
   const coolDown = (model: string, why: string) => {
     const ms = geminiOverloadPauseMs();
     modelOverloadedUntil.set(model, Date.now() + ms);
@@ -218,7 +239,10 @@ async function generateJson({ parts, schema, useSearch = false, outcome }: Gener
           })
         );
         const data = parseJsonLoose(response.text);
-        if (data) return { data, response, model, grounded: withSearch };
+        if (data) {
+          modelLastOkAt.set(model, Date.now());
+          return { data, response, model, grounded: withSearch };
+        }
         console.warn(`[Gemini] ${model} returned non-JSON output`);
       } catch (err: any) {
         const status = err?.status;
@@ -348,8 +372,18 @@ export function factCheckLimitations(web: WebSearchOutcome): string[] {
   return [];
 }
 
-/** Fetches a news article and returns its title + readable text (best effort). */
-async function fetchArticleText(url: string): Promise<{ title?: string; text: string } | null> {
+/** True when safeFetch refused the URL because it points to a local, private or reserved (internal) address. */
+function isInternalAddressError(err: unknown): boolean {
+  const e = err as { name?: string; message?: string; cause?: { name?: string; message?: string } } | undefined;
+  const blocked = [e, e?.cause].find((x) => x?.name === 'BlockedUrlError');
+  return !!blocked && /private|reserved|local addresses/i.test(blocked.message || '');
+}
+
+/**
+ * Fetches a news article and returns its title + readable text (best effort). Returns 'internal' when the link points
+ * to a private or local network address, which is never opened; null when the page could not be read for another reason.
+ */
+async function fetchArticleText(url: string): Promise<{ title?: string; text: string } | 'internal' | null> {
   try {
     // safeFetch refuses localhost / private / cloud-metadata addresses, including via redirects (SSRF).
     const res = await safeFetch(url, {
@@ -375,9 +409,44 @@ async function fetchArticleText(url: string): Promise<{ title?: string; text: st
     if (body.length < 80) return null;
     return { title: title?.trim(), text: body.slice(0, 9000) };
   } catch (err) {
+    if (isInternalAddressError(err)) return 'internal';
     console.warn('[URL Fetch] Could not retrieve article:', (err as Error).message);
     return null;
   }
+}
+
+/** Result for a link to a private or local network address: nothing is fetched, searched or sent to the AI. */
+function internalAddressResult(url: string, language: string): VerificationResult {
+  return {
+    id: `tl-ver-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    inputType: 'url',
+    inputContent: url,
+    language,
+    verdict: 'UNVERIFIED',
+    confidence: 'LOW',
+    claim: url.slice(0, 160),
+    extractedClaims: [
+      { id: `c-${Date.now()}`, claim: url.slice(0, 160), entities: [], claimType: 'Digital / Media', verifiability: 'Subjective / Unverifiable', originalLanguage: language },
+    ],
+    summary:
+      'This link points to a private, local or internal network address (such as a home router, this computer or a cloud server\'s internal service), not a public web page. TruthCheck does not open such addresses, so there is nothing to fact-check.',
+    supporting_evidence: [],
+    contradicting_evidence: [],
+    context: [],
+    source_assessment: {
+      publisher: 'Private or internal address',
+      quality: 'UNKNOWN',
+      reason: 'Not a public website; the page was not opened.',
+    },
+    ai_explanation: 'The link was refused before any connection was made, so no page was read, no search was run and no AI analysis was performed.',
+    limitations: [
+      'The page could not be downloaded: the link points to a private or internal network address, which TruthCheck never opens for security reasons.',
+    ],
+    sources: [],
+    modelVersion: 'TruthCheck (link refused: private or internal address)',
+    safetyDisclaimer: 'This is not a fact-check result: the link was not opened.',
+  };
 }
 
 const EVIDENCE_ITEM_SCHEMA = {
@@ -688,6 +757,16 @@ B) reading: ${IMAGE_READING_PROMPT}`,
   return { reading: normalizeImageText(ai.data?.reading, ai.model), vision, timedOut: false };
 }
 
+/**
+ * For a link, the verdict is about the page itself. Without this, a fact-check article that debunks a rumour was rated
+ * LIKELY FALSE (the rumour's verdict), which reads as "this fact-check article is false".
+ */
+const URL_TASK = `
+TASK FOR THIS LINK: the verdict rates whether the PAGE's own main claim or conclusion is accurate, and "claim" must state that main claim in one sentence.
+If the page is a fact-check or debunk, its main claim is its conclusion (for example "RBI has not released a Rs 350 note"), so an accurate debunk is LIKELY TRUE; name the rumour it examines and say that rumour is false in the summary.
+If the page itself spreads a false or misleading claim, rate that claim. If the page could not be read, rate only what the retrieved sources show about this specific page.
+`;
+
 /** Prompt section describing the text read from an image, and what the verdict must be about. */
 function imageTextBlock(t: ImageTextReading | null, hasUserClaim: boolean): string {
   if (!t) return '';
@@ -730,7 +809,9 @@ export async function verifyWithRAGAndGemini(
   let articleTitle: string | undefined;
   let articleFetchFailed = false;
   if (inputType === 'url' && isHttpUrl(content)) {
-    const article = await fetchArticleText(content.trim());
+    const fetched = await fetchArticleText(content.trim());
+    if (fetched === 'internal') return internalAddressResult(content.trim(), language);
+    const article = fetched;
     articleTitle = article?.title;
     articleFetchFailed = !article;
     articleBlock = article
@@ -770,7 +851,7 @@ INPUT TYPE: ${inputType}
 USER INPUT:
 """${displayContent}"""
 ${claimContext ? `\nCLAIM / CONTEXT SUPPLIED WITH THE MEDIA:\n"""${claimContext}"""\n` : ''}${articleBlock}
-${mediaAttached ? `The ${inputType} itself is attached. Inspect it for signs of AI generation, editing, or being used out of context, and check whether it supports the claim.\n` : ''}${imageTextBlock(imageText, !!claimContext)}
+${mediaAttached ? `The ${inputType} itself is attached. Inspect it for signs of AI generation, editing, or being used out of context, and check whether it supports the claim.\n` : ''}${imageTextBlock(imageText, !!claimContext)}${inputType === 'url' ? URL_TASK : ''}
 INPUT LANGUAGE: ${langName}
 TODAY'S DATE: ${new Date().toISOString().slice(0, 10)}
 
@@ -825,7 +906,11 @@ ${webUsed
     const modelVerdict: Verdict = parsed.verdict || 'UNVERIFIED';
     // Weaker models sometimes file evidence by whether it backs their verdict instead of the claim
     const aligned = alignEvidenceWithVerdict(modelVerdict, sup.kept.map(withRealDate), con.kept.map(withRealDate));
-    const { supporting, contradicting } = aligned;
+    // Pages deleted since the search engine indexed them (404/410) are not shown as evidence
+    const [liveSup, liveCon] = await Promise.all([dropDeadLinks(aligned.supporting), dropDeadLinks(aligned.contradicting)]);
+    const supporting = liveSup.kept;
+    const contradicting = liveCon.kept;
+    const deadLinks = liveSup.removed + liveCon.removed;
     const droppedEvidence = sup.dropped + con.dropped;
 
     // List the live results the model actually cited as sources
@@ -850,6 +935,9 @@ ${webUsed
         : []),
       ...(droppedEvidence > 0
         ? [`${droppedEvidence} evidence item(s) suggested by the AI were removed because their links did not match any page retrieved during this check.`]
+        : []),
+      ...(deadLinks > 0
+        ? [`${deadLinks} cited page(s) were removed because they no longer exist (the website answered "not found" or "gone").`]
         : []),
       ...(unreadableUrl
         ? [`The AI suggested "${modelVerdict}", but the page could not be read and no retrieved source covers it, so the verdict is UNVERIFIED.`]
