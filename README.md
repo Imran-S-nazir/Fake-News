@@ -236,6 +236,13 @@ Identical checks reuse the earlier result (`server/resultCache.ts`, stored in th
   is set, otherwise 2; Media page 1. Identical checks are served from the result cache with 0 requests.
 - A model that answers 429 (quota used up) is skipped until its quota is likely back (about 1 hour for daily limits,
   Google's suggested delay for per-minute limits), so later checks go straight to a model that still works.
+- The model that answered most recently is tried first (for 10 minutes), so when only one model is working, checks do
+  not spend their time limit on the failing models ahead of it.
+- **Backup AI (optional):** with `BACKUP_AI_API_KEY` set, text checks (claims, links, posts, claim extraction, the chat
+  bot) are answered by a second, OpenAI-compatible AI when every Gemini model fails or is resting. The default is Groq's
+  free plan (`openai/gpt-oss-120b`; change it with `BACKUP_AI_MODEL`, the address with `BACKUP_AI_BASE_URL`). It sees
+  only the evidence our search found, so the same rules apply to its answers, and results say "backup AI" in the
+  model name. Screenshots, images and videos still need Gemini.
 - Google Search grounding is used when your Gemini plan allows it; otherwise the server automatically
   retries without it and notes this in the result's limitations.
 - Forensic scores are statistical indicators, not proof.

@@ -1,3 +1,4 @@
+import { backupAiConfigured, backupAiModel } from '../backupAi';
 import { Router, Request, Response } from 'express';
 import { extractClaimsWithAI, analyzeMediaForensics, getGeminiAI } from '../geminiService';
 import { CURATED_SOURCES, SUPPORTED_LANGUAGES } from '../../src/data/knowledgeBase';
@@ -54,6 +55,7 @@ apiRouter.get('/health', asyncHandler(async (req: Request, res: Response) => {
     version: '2.5.0',
     timestamp: new Date().toISOString(),
     geminiConfigured: !!getGeminiAI(),
+    backupAi: { configured: backupAiConfigured(), model: backupAiConfigured() ? backupAiModel() : null },
     database,
     resultCache,
     telegram: telegramStatus(),

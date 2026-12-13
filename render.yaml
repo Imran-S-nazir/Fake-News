@@ -44,3 +44,5 @@ services:
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: BACKUP_AI_API_KEY
+        sync: false

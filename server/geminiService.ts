@@ -13,6 +13,7 @@ import {
 import { LoadedMedia, loadMedia, readJpegExif, isHttpUrl } from './mediaUtils';
 import { safeFetch } from './safeFetch';
 import { dropDeadLinks } from './linkCheck';
+import { backupGenerateJson, backupAiConfigured } from './backupAi';
 import { runForensicWorker } from './forensicWorker';
 import { collectImageSignals, buildImagePipelineReport, collectVideoSignals, buildVideoPipelineReport, keyFramesFromWorker } from './imageSignals';
 import { imagePipelineConfig } from './imageSignals/config';
@@ -182,11 +183,39 @@ export const geminiOverloadPauseMs = () => envMs('GEMINI_OVERLOAD_PAUSE_MS', 5 *
 // (always a little more than one minimum attempt, so the time kept is really usable)
 const fallbackReserveMs = () => Math.max(minAttemptMs() + 250, Math.min(15_000, geminiTotalTimeoutMs() / 4));
 
+/** True when every Gemini model that still exists is out of quota or cooling down after overload/slowness. */
+function allGeminiModelsResting(now = Date.now()): boolean {
+  const usable = MODEL_CHAIN.filter((m) => !unavailableModels.has(m));
+  return usable.every((m) => (modelPausedUntil.get(m) || 0) > now || (modelOverloadedUntil.get(m) || 0) > now);
+}
+
+type JsonAnswer = { data: any; response: any; model: string; grounded: boolean };
+
+/**
+ * Structured JSON from the AI. Gemini first; the backup AI (backupAi.ts, text only) answers when Gemini is not
+ * configured, when every Gemini model is known to be resting (so users do not wait for certain failures), or when
+ * the Gemini attempt fails.
+ */
+async function generateJson(opts: GenerateJsonOptions): Promise<JsonAnswer | null> {
+  const viaBackup = async (): Promise<JsonAnswer | null> => {
+    const b = await backupGenerateJson(opts.parts, opts.schema);
+    if (!b) return null;
+    if (opts.outcome) opts.outcome.timedOut = false;
+    return { data: b.data, response: { candidates: [] }, model: `${b.model}, backup AI`, grounded: false };
+  };
+  if (!getGeminiAI()) return viaBackup();
+  if (backupAiConfigured() && allGeminiModelsResting()) {
+    const early = await viaBackup();
+    if (early) return early;
+  }
+  return (await generateWithGemini(opts)) || viaBackup();
+}
+
 /**
  * Calls Gemini for structured JSON output, walking the model chain and
  * retrying without Google Search grounding when grounding is unavailable.
  */
-async function generateJson({ parts, schema, useSearch = false, outcome }: GenerateJsonOptions): Promise<{ data: any; response: any; model: string; grounded: boolean } | null> {
+async function generateWithGemini({ parts, schema, useSearch = false, outcome }: GenerateJsonOptions): Promise<JsonAnswer | null> {
   const ai = getGeminiAI();
   if (!ai) return null;
 
@@ -822,7 +851,7 @@ export async function verifyWithRAGAndGemini(
   // Live web evidence from our own search providers (replaces Gemini's paid search grounding)
   const webQuery = inputType === 'url' ? articleTitle || claimContext || '' : searchText;
   const web: WebSearchOutcome =
-    getGeminiAI() && webQuery ? await searchWebEvidence(webQuery) : { results: [], providers: [], failed: [] };
+    (getGeminiAI() || backupAiConfigured()) && webQuery ? await searchWebEvidence(webQuery) : { results: [], providers: [], failed: [] };
   const webUsed = web.results.length > 0;
   const webProviders = web.providers.map((p) => PROVIDER_LABELS[p]).join(' and ');
   const webBlock = webUsed
