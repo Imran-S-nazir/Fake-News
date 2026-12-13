@@ -221,3 +221,11 @@ test('forensics text: WhatsApp-ready, no data URL, signal summaries included', (
 test('forensics card: cached reports show the original check date', () => {
   assert.equal(buildForensicsShareModel(aiReport({ cachedFrom: '2026-11-02T00:00:00Z' })).checkedAt, '2026-11-02T00:00:00Z');
 });
+
+test('share text lists the warning signs found in the message (at most 4)', () => {
+  const flags = ['False urgency', 'Pressure to forward', 'Vague authority', 'Free money', 'Shouting'].map((label, i) => ({ kind: `k${i}`, label, explanation: 'e', excerpts: ['x'] }));
+  const t = buildShareText(base({ redFlags: flags } as any));
+  assert.match(t, /🚩 \*Warning signs in the message:\* False urgency, Pressure to forward, Vague authority, Free money\n/);
+  assert.doesNotMatch(t, /Shouting/);
+  assert.doesNotMatch(buildShareText(base()), /Warning signs/);
+});

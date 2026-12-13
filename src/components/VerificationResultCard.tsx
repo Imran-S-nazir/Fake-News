@@ -22,6 +22,8 @@ import {
 import { VerificationResult, Verdict, Confidence, SourceProfile, EvidenceItem } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { CachedNotice } from './CachedNotice';
+import { RedFlagsPanel } from './RedFlagsPanel';
+import { RumourMemoryNotice } from './RumourMemoryNotice';
 import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
 import { SourceDetailModal } from './SourceDetailModal';
@@ -151,6 +153,12 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
       {result.cachedFrom && (
         <div className="px-6 pt-4">
           <CachedNotice cachedFrom={result.cachedFrom} onRecheck={onRecheck} />
+        </div>
+      )}
+
+      {result.rumourMatch && (
+        <div className="px-6 pt-4">
+          <RumourMemoryNotice match={result.rumourMatch} onRecheck={onRecheck} />
         </div>
       )}
 
@@ -288,6 +296,9 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
           </h4>
           <p className="text-sm text-[#334155] dark:text-slate-200 leading-relaxed font-sans">{result.summary}</p>
         </section>
+
+        {/* 3b. Manipulation tactics found in the message (rules, not AI) */}
+        {result.redFlags && result.redFlags.length > 0 && <RedFlagsPanel flags={result.redFlags} />}
 
         {/* 4. Evidence Matrix: Supporting Evidence, Contradicting Evidence & Important Context */}
         <section id="section-evidence" className="space-y-3">

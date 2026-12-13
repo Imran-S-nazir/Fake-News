@@ -210,6 +210,31 @@ Most rumours that go viral in India have already been checked by an Indian fact-
 - The list names organisations whose main work is fact-checking; it is not a reliability score. IFCN signatory status
   changes over time and is not claimed.
 
+## Red flags (manipulation tactics)
+
+Every result lists the tactics found in the message itself (`server/redFlags.ts`): false urgency, pressure to forward,
+vague or unnamed authority, too-good-to-be-true offers, requests for OTP/KYC/bank details, hidden or suspicious links,
+fear or shock language, "they don't want you to know", miracle cures, and shouting. Rules cover English, Hinglish and
+Hindi (Devanagari), with Hindi labels for Hindi results. No AI is used, so red flags appear instantly and also when the
+AI check could not run. For screenshots they are read from the image's text. They are shown on the result page, in
+the Telegram reply and in the WhatsApp share text, always labelled as warning signs, not proof.
+
+## Rumour memory
+
+The same rumour returns for years with small changes. After a check rates a typed message or post LIKELY FALSE or
+MISLEADING with at least MEDIUM confidence, backed by a fact-checker or two retrieved sources, the rumour is remembered
+for `RUMOUR_MEMORY_DAYS` (default 90) in the `rumours` table (`server/rumourMemory.ts`).
+
+- A **near-identical** copy (similarity ≥ `RUMOUR_REUSE_SIMILARITY`, default 0.88) is answered from memory at once,
+  with no AI call, labelled "Answered from rumour memory" and a button to check the exact message.
+- A **similar** message (≥ `RUMOUR_NOTE_SIMILARITY`, default 0.55) gets its own fresh check plus a "seen before" note
+  that shows the earlier claim, verdict and source, so the reader can judge whether it is the same story.
+- Similarity mixes character trigrams (robust to rewording, typos and Hinglish spelling) with word overlap; messages
+  whose numbers differ (₹350 vs ₹500) are pushed apart. Reuse is kept strict because same-template rumours ("free
+  laptop" vs "free scooty") score about 0.8.
+- Only public rumours are remembered (confident debunks with real sources), matching is per language, and other users
+  see only the earlier result, never the text someone submitted. "Re-check" always runs a fresh analysis.
+
 ## Result cache
 
 Identical checks reuse the earlier result (`server/resultCache.ts`, stored in the SQLite table `result_cache`):

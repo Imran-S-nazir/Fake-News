@@ -193,6 +193,18 @@ export function formatResult(r: VerificationResult): string {
     for (const s of sources) lines.push(`• <a href="${esc(s.url)}">${esc(cut(s.title || s.url, 60))}</a>`);
   }
 
+  if (r.redFlags?.length) {
+    lines.push('\n🚩 <b>Warning signs in this message:</b> ' + esc(r.redFlags.slice(0, 4).map((f) => f.label).join(' · ')));
+    lines.push('<i>Warning signs are not proof, but they are typical of rumours and scams.</i>');
+  }
+
+  const m = r.rumourMatch;
+  if (m?.reused) {
+    lines.push(`\n🧠 <i>Rumour memory: this message is ${Math.round(m.similarity * 100)}% similar to a rumour checked ${ago(m.checkedAt)}; that result is shown. Send /recheck for a fresh check.</i>`);
+  } else if (m) {
+    lines.push(`\n🧠 <i>Seen before: a similar rumour ("${esc(cut(m.claim, 120))}") was rated ${esc(m.verdict)} ${ago(m.checkedAt)}${m.source ? ` (${esc(m.source.name)})` : ''}.</i>`);
+  }
+
   if (r.cachedFrom) lines.push(`\n♻️ <i>Same content was checked ${ago(r.cachedFrom)}; reused that result. Send /recheck for a fresh check.</i>`);
   lines.push('\n<i>TruthCheck gives evidence, not certainty. Check the sources before sharing.</i>');
   return lines.join('\n');

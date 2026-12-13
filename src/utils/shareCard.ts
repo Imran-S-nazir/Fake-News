@@ -60,6 +60,8 @@ export interface ShareCardModel {
   checkedAt: string;
   /** Data URL of the checked image when it is safe to draw (inline image data only). */
   imageDataUrl?: string;
+  /** Names of manipulation tactics found in the message ("False urgency", ...), shown in the share text. */
+  warnings?: string[];
 }
 
 const TIER_RANK: Record<SourceTier, number> = {
@@ -192,6 +194,7 @@ export function buildShareCardModel(result: VerificationResult): ShareCardModel 
     items: sources.map((s) => ({ primary: s.publisher, secondary: s.publisher.toLowerCase() === s.domain ? undefined : s.domain, url: s.url })),
     caveat: caveatFor(result, sources.length),
     checkedAt: result.cachedFrom || result.timestamp,
+    ...(result.redFlags?.length ? { warnings: result.redFlags.slice(0, 4).map((f) => f.label) } : {}),
     imageDataUrl: safeImageDataUrl(result.inputType, result.inputContent),
   };
 }
@@ -289,6 +292,7 @@ export function buildShareTextFromModel(m: ShareCardModel): string {
       }),
     );
   }
+  if (m.warnings?.length) lines.push('', `🚩 *Warning signs in the message:* ${m.warnings.map(waSafe).join(', ')}`);
   lines.push('', `_${waSafe(m.caveat)}_`, `_Checked with TruthCheck${date ? ` on ${date}` : ''}_`);
   return lines.join('\n');
 }

@@ -146,6 +146,18 @@ async function initDatabase(db: Client) {
     CREATE INDEX IF NOT EXISTS idx_verifications_created_at ON verifications(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_bookmarks_user_id ON bookmarks(user_id);
     CREATE INDEX IF NOT EXISTS idx_result_cache_expires ON result_cache(expires_at);
+    CREATE TABLE IF NOT EXISTS rumours (
+      id TEXT PRIMARY KEY,
+      language TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      confidence TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      match_text TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      times_seen INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_rumours_created_at ON rumours(created_at DESC);
   `);
 
   // Foreign keys are not enforced (enabling them would make upserts cascade-delete bookmarks and reject saves for
@@ -374,4 +386,34 @@ export function parseStoredResult(json: string): any {
     delete mf.prnuAnalysis;
   }
   return v;
+}
+
+// Rumour memory (server/rumourMemory.ts): debunked rumours remembered so reworded copies are recognised.
+export interface RumourRow {
+  id: string;
+  language: string;
+  verdict: string;
+  confidence: string;
+  claim: string;
+  /** Normalised message text used for matching; never shown to other users. */
+  match_text: string;
+  result_json: string;
+  created_at: string;
+  times_seen: number;
+}
+
+export async function addRumour(row: RumourRow): Promise<void> {
+  await run(
+    `INSERT INTO rumours (id, language, verdict, confidence, claim, match_text, result_json, created_at, times_seen)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+    [row.id, row.language, row.verdict, row.confidence, row.claim, row.match_text, row.result_json, row.created_at, row.times_seen],
+  );
+}
+
+export async function recentRumours(sinceIso: string, limit: number): Promise<RumourRow[]> {
+  return all<RumourRow>('SELECT * FROM rumours WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?', [sinceIso, limit]);
+}
+
+export async function markRumourSeen(id: string): Promise<void> {
+  await run('UPDATE rumours SET times_seen = times_seen + 1 WHERE id = ?', [id]);
 }

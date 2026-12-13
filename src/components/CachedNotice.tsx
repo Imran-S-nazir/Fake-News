@@ -1,7 +1,7 @@
 import React from 'react';
 import { History, RefreshCw } from 'lucide-react';
 
-function timeAgo(iso: string): string {
+export function timeAgo(iso: string): string {
   const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
   if (!Number.isFinite(sec)) return 'earlier';
   if (sec < 60) return 'moments ago';

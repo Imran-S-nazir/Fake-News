@@ -251,6 +251,26 @@ describe('parsing and formatting', () => {
     assert.doesNotMatch(text, /javascript:/);
   });
 
+  test('warning signs and rumour memory are shown (escaped)', () => {
+    const base = { verdict: 'LIKELY FALSE', confidence: 'HIGH', claim: 'c', summary: 's', inputType: 'text', supporting_evidence: [], contradicting_evidence: [], sources: [] };
+    const flagged = bot.formatResult({
+      ...base,
+      redFlags: [
+        { kind: 'urgency', label: 'False urgency', explanation: 'e', excerpts: ['now'] },
+        { kind: 'chain_forward', label: 'Pressure <to> forward', explanation: 'e', excerpts: ['x'] },
+      ],
+      rumourMatch: { similarity: 0.93, reused: true, checkedAt: new Date(Date.now() - 2 * 3600_000).toISOString(), claim: 'c', verdict: 'LIKELY FALSE', confidence: 'HIGH', timesSeen: 3 },
+    } as any);
+    assert.match(flagged, /Warning signs in this message:<\/b> False urgency · Pressure &lt;to&gt; forward/);
+    assert.match(flagged, /Rumour memory: this message is 93% similar to a rumour checked 2 h ago/);
+    const note = bot.formatResult({
+      ...base,
+      rumourMatch: { similarity: 0.6, reused: false, checkedAt: new Date().toISOString(), claim: 'RBI ₹350 note', verdict: 'LIKELY FALSE', confidence: 'HIGH', source: { name: 'Factly', url: 'https://factly.in/a' }, timesSeen: 1 },
+    } as any);
+    assert.match(note, /Seen before: a similar rumour \("RBI ₹350 note"\) was rated LIKELY FALSE .*\(Factly\)/);
+    assert.doesNotMatch(bot.formatResult(base as any), /Warning signs|Rumour memory|Seen before/);
+  });
+
   test('token format check', () => {
     assert.equal(bot.telegramConfigured(), true);
     process.env.TELEGRAM_BOT_TOKEN = 'not-a-token';

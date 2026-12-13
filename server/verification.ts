@@ -3,6 +3,8 @@ import { verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI, reviewAndRe
 import { pickProvider } from './imageSignals/aiClassifier';
 import { loadMedia } from './mediaUtils';
 import { saveVerification } from './db';
+import { detectRedFlags } from './redFlags';
+import { findSimilarRumour, reuseRumour, rumourNote, rememberRumour, reuseThreshold } from './rumourMemory';
 import {
   withResultCache,
   cacheKey,
@@ -85,7 +87,12 @@ export async function runVerification(
       }
       return applyMediaVerdict(result, forensics);
     };
-    if (!media) return { result: await analyse(), cached: false };
+    // Red flags in screenshots and forwards come from the text read from the image
+    const mediaText = (r: VerificationResult) => [r.imageText?.text || '', ctx].filter(Boolean).join('\n');
+    if (!media) {
+      const r = await analyse();
+      return { result: withRedFlags(r, mediaText(r), language), cached: false };
+    }
     // Same file bytes = same media, whatever its name or URL
     const out = await withResultCache({
       kind: `verify-${type}`,
@@ -95,12 +102,26 @@ export async function runVerification(
       compute: analyse,
       cacheable: isCompleteVerification,
     });
-    if (!out.hit) return { result: out.value, cached: false };
+    if (!out.hit) return { result: withRedFlags(out.value, mediaText(out.value), language), cached: false };
     const reused = asReusedVerification(out.value, out.cachedAt);
     // The same file may have come from a different URL: show this request's input
     const display = content.trim().startsWith('data:') ? `[Uploaded ${type}]` : content.trim();
     reused.inputContent = ctx ? `${display} — ${ctx}` : display;
-    return { result: reused, cached: true };
+    return { result: withRedFlags(reused, mediaText(reused), language), cached: true };
+  }
+
+  // Rumour memory: a near-identical copy of a remembered debunk is answered at once; a similar one gets a note.
+  // Re-check (fresh) always runs a new analysis.
+  const message = [content, ctx].filter(Boolean).join('\n');
+  const usesMemory = type === 'text' || type === 'social';
+  let noteHit: Awaited<ReturnType<typeof findSimilarRumour>> = null;
+  if (usesMemory && !opts.fresh) {
+    const hit = await findSimilarRumour(message, language);
+    if (hit && hit.similarity >= reuseThreshold()) {
+      const reused = await reuseRumour(hit, content.trim());
+      if (reused) return { result: withRedFlags(reused, message, language), cached: true };
+    }
+    noteHit = hit;
   }
 
   const out = await withResultCache({
@@ -111,7 +132,19 @@ export async function runVerification(
     compute: () => verifyWithRAGAndGemini(content, type, language, { claimContext: ctx || undefined }),
     cacheable: isCompleteVerification,
   });
-  return out.hit ? { result: asReusedVerification(out.value, out.cachedAt), cached: true } : { result: out.value, cached: false };
+  const result = out.hit ? asReusedVerification(out.value, out.cachedAt) : out.value;
+  if (usesMemory && !out.hit) await rememberRumour(result, message);
+  if (noteHit && !result.rumourMatch) result.rumourMatch = rumourNote(noteHit);
+  // Red flags are read from the message itself (not a link's address)
+  return { result: withRedFlags(result, type === 'url' ? ctx : message, language), cached: out.hit };
+}
+
+/** Adds the manipulation tactics found in the message text (rules only, no AI). */
+function withRedFlags(result: VerificationResult, text: string, language: string): VerificationResult {
+  const flags = detectRedFlags(text, language);
+  if (flags.length) result.redFlags = flags;
+  else delete result.redFlags;
+  return result;
 }
 
 /**

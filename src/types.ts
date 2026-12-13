@@ -295,6 +295,48 @@ export interface VerificationResult {
   /** Set when this result was reused from an identical earlier check (ISO time of that check). */
   cachedFrom?: string;
   sharesOrViews?: number;
+  /** Manipulation tactics found in the message text (urgency, chain-forward pressure, ...). Signs, not proof. */
+  redFlags?: RedFlag[];
+  /** A very similar rumour checked earlier: either this result was answered from it, or it is shown as a note. */
+  rumourMatch?: RumourMatch;
+}
+
+export type RedFlagKind =
+  | 'urgency'
+  | 'chain_forward'
+  | 'vague_authority'
+  | 'free_money'
+  | 'personal_details'
+  | 'suspicious_link'
+  | 'fear'
+  | 'secrecy'
+  | 'miracle_cure'
+  | 'shouting';
+
+export interface RedFlag {
+  kind: RedFlagKind;
+  /** Short name, e.g. "False urgency" (in the result's language where available). */
+  label: string;
+  /** Why this tactic is used to spread rumours. */
+  explanation: string;
+  /** The words in the message that triggered it. */
+  excerpts: string[];
+}
+
+export interface RumourMatch {
+  /** 0 to 1: how similar the new message is to the remembered one. */
+  similarity: number;
+  /** true: this result is the remembered check, reused. false: shown only as a "seen before" note. */
+  reused: boolean;
+  /** When the remembered rumour was checked (ISO). */
+  checkedAt: string;
+  claim: string;
+  verdict: Verdict;
+  confidence: Confidence;
+  /** The fact-checker or first source behind the remembered verdict. */
+  source?: { name: string; url: string };
+  /** How many times this rumour has been matched before. */
+  timesSeen: number;
 }
 
 /**
