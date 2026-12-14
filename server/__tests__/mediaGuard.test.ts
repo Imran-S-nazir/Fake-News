@@ -49,6 +49,7 @@ describe('media routes require sign-in', () => {
   test('anonymous media requests get 401 on every route that analyses media', async () => {
     assert.equal((await post('/api/media/forensics', {})).status, 401);
     assert.equal((await post('/api/verify', { inputType: 'image', content: '' })).status, 401);
+    assert.equal((await post('/api/verify', { inputType: 'audio', content: '' })).status, 401);
     assert.equal((await post('/api/analyze/image', {})).status, 401);
     assert.equal((await post('/api/analyze/video', {})).status, 401);
     assert.equal((await post('/api/bot/message', { mediaUrl: 'data:image/png;base64,AA' })).status, 401);
@@ -84,7 +85,7 @@ describe('media rate limits', () => {
     assert.equal((await post('/api/analyze/image', {}, 'alice')).status, 400);
     const limited = await post('/api/verify', { inputType: 'image', content: '' }, 'alice');
     assert.equal(limited.status, 429);
-    assert.match(limited.body.error, /limit of 2 image\/video checks per hour/);
+    assert.match(limited.body.error, /limit of 2 image, video and voice-note checks per hour/);
     assert.ok(Number(limited.retryAfter) > 0);
     // Other users are unaffected
     assert.equal((await post('/api/media/forensics', {}, 'bob')).status, 400);
@@ -96,7 +97,7 @@ describe('media rate limits', () => {
     for (const u of ['a', 'b', 'c']) assert.equal((await post('/api/media/forensics', {}, u)).status, 400);
     const limited = await post('/api/media/forensics', {}, 'd');
     assert.equal(limited.status, 429);
-    assert.match(limited.body.error, /too many image\/video checks/);
+    assert.match(limited.body.error, /too many image, video and voice-note checks/);
   });
 
   test('slots free up when the rolling window passes', () => {

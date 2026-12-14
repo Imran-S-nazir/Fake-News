@@ -1,5 +1,5 @@
 import { VerificationResult, MediaForensicsReport } from '../src/types';
-import { verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI, reviewAndReadImage, isTextImage } from './geminiService';
+import { verifyWithRAGAndGemini, analyzeMediaForensics, getGeminiAI, reviewAndReadImage, isTextImage, transcribeVoiceNote } from './geminiService';
 import { pickProvider } from './imageSignals/aiClassifier';
 import { loadMedia } from './mediaUtils';
 import { saveVerification } from './db';
@@ -110,6 +110,8 @@ export async function runVerification(
     return { result: withRedFlags(reused, mediaText(reused), language), cached: true };
   }
 
+  if (type === 'audio') return runVoiceNoteCheck(content, language, ctx, ctxKey, opts);
+
   // Rumour memory: a near-identical copy of a remembered debunk is answered at once; a similar one gets a note.
   // Re-check (fresh) always runs a new analysis.
   const message = [content, ctx].filter(Boolean).join('\n');
@@ -137,6 +139,115 @@ export async function runVerification(
   if (noteHit && !result.rumourMatch) result.rumourMatch = rumourNote(noteHit);
   // Red flags are read from the message itself (not a link's address)
   return { result: withRedFlags(result, type === 'url' ? ctx : message, language), cached: out.hit };
+}
+
+/**
+ * Voice notes: Gemini writes down what was said and picks out the claim, then the claim is fact-checked like a typed
+ * message (search, fact-checkers, backup AI for the verdict). Rumour memory and red flags work on the transcript, so a
+ * voice note that repeats an already debunked forward is answered at once.
+ */
+async function runVoiceNoteCheck(
+  content: string,
+  language: string,
+  ctx: string,
+  ctxKey: string,
+  opts: { fresh?: boolean }
+): Promise<{ result: VerificationResult; cached: boolean }> {
+  const media = await loadMedia(content.trim());
+  const spoken = (r: VerificationResult) => [r.voiceText?.transcript || '', ctx].filter(Boolean).join('\n');
+  if (!media || !media.mimeType.startsWith('audio/')) {
+    return { result: voiceProblem(language, ctx, 'The file could not be read as audio. Send a voice note or an audio file (OGG/Opus, MP3, M4A, WAV, AAC or FLAC).'), cached: false };
+  }
+  const analyse = async (): Promise<VerificationResult> => {
+    const heard = await transcribeVoiceNote(media);
+    if (heard.unsupported) {
+      return voiceProblem(language, ctx, 'This audio format cannot be transcribed (for example AMR call recordings), or the file is larger than 15 MB. Convert it to MP3 or M4A and try again.');
+    }
+    if (!heard.transcript) {
+      // Nothing was checked (never saved or cached), and no verdict is asked for: there is nothing to judge
+      const r = voiceProblem(
+        language,
+        ctx,
+        `Not checked: the voice note could not be transcribed because the AI service ${heard.timedOut ? 'did not respond in time' : 'is currently unavailable'}. Try again in a few minutes.`
+      );
+      r.limitations = [
+        ...r.limitations,
+        'Transcription uses Gemini, or the backup provider\'s speech-to-text model when one is configured; neither was available.',
+      ];
+      return r;
+    }
+    const t = heard.transcript;
+    if (!t.hasSpeech || (!t.checkable && !ctx)) {
+      return voiceProblem(
+        language,
+        ctx,
+        t.hasSpeech
+          ? 'The voice note was transcribed, but it makes no clear factual claim to check (for example a greeting, song or opinion).'
+          : 'No clear speech was found in this audio (it may be music, silence or noise).',
+        t
+      );
+    }
+    // A voice note repeating a remembered debunk is answered at once
+    const said = [t.transcript, ctx].filter(Boolean).join('\n');
+    const hit = opts.fresh ? null : await findSimilarRumour(said, language);
+    if (hit && hit.similarity >= reuseThreshold()) {
+      const reused = await reuseRumour(hit, ctx ? `[Uploaded voice note] — ${ctx}` : '[Uploaded voice note]');
+      if (reused) return { ...reused, inputType: 'audio', voiceText: t };
+    }
+    const result = await verifyWithRAGAndGemini('', 'audio', language, { claimContext: ctx || undefined, voiceText: t });
+    if (hit && !result.rumourMatch) result.rumourMatch = rumourNote(hit);
+    await rememberRumour(result, said);
+    return withVoiceLimits(result);
+  };
+  const out = await withResultCache({
+    kind: 'verify-audio',
+    key: cacheKey(['verify', 'audio', language, ctxKey, hashMedia(media.buffer)]),
+    ttlMs: cacheTtlMs('media'),
+    fresh: opts.fresh,
+    compute: analyse,
+    cacheable: isCompleteVerification,
+  });
+  if (!out.hit) return { result: withRedFlags(out.value, spoken(out.value), language), cached: false };
+  const reused = asReusedVerification(out.value, out.cachedAt);
+  reused.inputContent = ctx ? `[Uploaded voice note] — ${ctx}` : '[Uploaded voice note]';
+  return { result: withRedFlags(reused, spoken(reused), language), cached: true };
+}
+
+function withVoiceLimits(result: VerificationResult): VerificationResult {
+  if (result.analysisPerformed === false) return result;
+  result.limitations = [
+    ...(result.limitations || []),
+    'The claim was taken from an AI transcript of the voice note; unclear words may be misheard. Whether the voice is genuine or AI-cloned was not checked.',
+  ];
+  return result;
+}
+
+/** A voice note that could not be fact-checked, with the reason (never cached as a real check). */
+function voiceProblem(language: string, ctx: string, reason: string, voiceText?: VerificationResult['voiceText']): VerificationResult {
+  const display = ctx ? `[Uploaded voice note] — ${ctx}` : '[Uploaded voice note]';
+  return {
+    id: `tl-ver-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    inputType: 'audio',
+    inputContent: display,
+    language,
+    verdict: 'UNVERIFIED',
+    confidence: 'LOW',
+    claim: voiceText?.transcript ? voiceText.transcript.slice(0, 160) : 'Voice note',
+    extractedClaims: [],
+    summary: reason,
+    supporting_evidence: [],
+    contradicting_evidence: [],
+    context: [],
+    source_assessment: { publisher: 'Not assessed', quality: 'UNKNOWN', reason: 'No claim was checked.' },
+    ai_explanation: reason,
+    limitations: [reason],
+    sources: [],
+    ...(voiceText ? { voiceText } : {}),
+    modelVersion: voiceText?.model ? `TruthCheck Engine v2.5 (${voiceText.model}, transcript only)` : 'TruthCheck (voice note not checked)',
+    safetyDisclaimer: 'No claim from this audio was fact-checked.',
+    analysisPerformed: false,
+  };
 }
 
 /** Adds the manipulation tactics found in the message text (rules only, no AI). */

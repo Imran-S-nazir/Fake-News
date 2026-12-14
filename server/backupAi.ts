@@ -126,3 +126,80 @@ export async function backupGenerateJson(parts: any[], schema: any): Promise<{ d
     return null;
   }
 }
+
+// ---------- speech to text (voice notes) ----------
+
+/** Whisper model on the backup provider (BACKUP_AI_TRANSCRIBE_MODEL, default whisper-large-v3-turbo; "off" disables). */
+export function backupTranscribeModel(): string | null {
+  const v = process.env.BACKUP_AI_TRANSCRIBE_MODEL?.trim();
+  if (v && /^(0|false|off|no)$/i.test(v)) return null;
+  return v || 'whisper-large-v3-turbo';
+}
+
+const AUDIO_EXT: Record<string, string> = {
+  'audio/ogg': 'ogg', 'audio/opus': 'opus', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav',
+  'audio/wave': 'wav', 'audio/flac': 'flac', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/webm': 'webm',
+};
+
+export type TranscribeTransport = (url: string, init: { headers: Record<string, string>; form: FormData; timeoutMs: number }) => Promise<{ status: number; text: string; retryAfter?: string }>;
+const defaultTranscribeTransport: TranscribeTransport = async (url, init) => {
+  const res = await fetch(url, { method: 'POST', headers: init.headers, body: init.form, signal: AbortSignal.timeout(init.timeoutMs) });
+  return { status: res.status, text: await res.text(), retryAfter: res.headers.get('retry-after') || undefined };
+};
+let transcribeTransport: TranscribeTransport = defaultTranscribeTransport;
+/** Test hook: replace the transcription HTTP call (null restores the real one). */
+export function setTranscribeTransportForTesting(fn: TranscribeTransport | null) {
+  transcribeTransport = fn || defaultTranscribeTransport;
+}
+
+/**
+ * Writes down what is said in an audio file with the backup provider's Whisper model (OpenAI-compatible
+ * /audio/transcriptions). Used when Gemini cannot listen. Returns null when not configured, paused, unsupported or
+ * failed. Never throws.
+ */
+export async function backupTranscribe(
+  audio: { buffer: Buffer; mimeType: string }
+): Promise<{ text: string; language?: string; durationSeconds?: number; model: string } | null> {
+  const model = backupTranscribeModel();
+  const ext = AUDIO_EXT[(audio.mimeType || '').toLowerCase()];
+  if (!backupAiConfigured() || !model || !ext || Date.now() < pausedUntil) return null;
+  if (audio.buffer.length > 25 * 1024 * 1024) return null;
+  const base = (process.env.BACKUP_AI_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(audio.buffer)], { type: audio.mimeType }), `voice-note.${ext}`);
+  form.append('model', model);
+  form.append('response_format', 'verbose_json');
+  form.append('temperature', '0');
+  const started = Date.now();
+  try {
+    const res = await transcribeTransport(`${base}/audio/transcriptions`, {
+      headers: { authorization: `Bearer ${process.env.BACKUP_AI_API_KEY!.trim()}` },
+      form,
+      timeoutMs: timeoutMs(),
+    });
+    if (res.status === 429) {
+      const wait = Number(res.retryAfter);
+      const ms = Number.isFinite(wait) && wait > 0 ? Math.min(wait * 1000, 60 * 60_000) : 60_000;
+      pausedUntil = Date.now() + ms;
+      console.warn(`[AI backup] ${model} rate limited (429); paused ${Math.ceil(ms / 1000)} s.`);
+      return null;
+    }
+    if (res.status < 200 || res.status >= 300) {
+      console.warn(`[AI backup] ${model} transcription failed (HTTP ${res.status}): ${res.text.slice(0, 200)}`);
+      return null;
+    }
+    const body = parseJson(res.text);
+    const text = typeof body?.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+    const duration = Number(body?.duration);
+    console.log(`[AI backup] ${model} transcribed ${Math.round(duration) || '?'} s of audio in ${Date.now() - started} ms.`);
+    return {
+      text,
+      language: typeof body?.language === 'string' ? body.language : undefined,
+      ...(Number.isFinite(duration) && duration > 0 ? { durationSeconds: Math.round(duration) } : {}),
+      model,
+    };
+  } catch (err: any) {
+    console.warn(`[AI backup] ${model} transcription failed after ${Date.now() - started} ms: ${err?.name === 'TimeoutError' ? 'timed out' : err?.message || err}`);
+    return null;
+  }
+}

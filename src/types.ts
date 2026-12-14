@@ -226,6 +226,27 @@ export interface ImageTextReading {
   model?: string;
 }
 
+/** What was said in a voice note or audio clip, transcribed by Gemini (server/voiceNote.ts). */
+export interface VoiceTranscript {
+  /** False when the clip has no clear speech (music, silence, noise). */
+  hasSpeech: boolean;
+  /** What was said, in the original language and script (not translated). */
+  transcript: string;
+  language?: string;
+  /** The central checkable claim, in the speaker's language. */
+  mainClaim?: string;
+  otherClaims: string[];
+  /** Who the speaker says they are or quotes ("a doctor at AIIMS", "a bank officer"), as said. */
+  attributedSource?: string;
+  /** Short English web-search query used to look for evidence. */
+  searchQuery?: string;
+  /** False when nothing factual is claimed (greeting, song, chat). */
+  checkable: boolean;
+  /** Clip length in seconds, when the model reported it. */
+  durationSeconds?: number;
+  model?: string;
+}
+
 export interface MediaForensicsReport {
   /** Set when this report was reused from an identical earlier check of the same file (ISO time). */
   cachedFrom?: string;
@@ -270,7 +291,7 @@ export interface VerificationSourceCitation {
 export interface VerificationResult {
   id: string;
   timestamp: string;
-  inputType: 'text' | 'url' | 'image' | 'video' | 'social';
+  inputType: 'text' | 'url' | 'image' | 'video' | 'social' | 'audio';
   inputContent: string;
   language: string;
   verdict: Verdict;
@@ -288,6 +309,8 @@ export interface VerificationResult {
   media_forensics?: MediaForensicsReport;
   /** Images only: the text read from the image (screenshots, forwards, notices) and the claim that was fact-checked. */
   imageText?: ImageTextReading;
+  /** Voice notes: what was said and the claim taken from it. */
+  voiceText?: VoiceTranscript;
   modelVersion: string;
   safetyDisclaimer: string;
   /** false when the AI could not be reached and nothing was checked; such results are not saved. */

@@ -41,7 +41,8 @@ import {
 export const apiRouter = Router();
 
 type InputType = VerificationResult['inputType'];
-const INPUT_TYPES: InputType[] = ['text', 'url', 'image', 'video', 'social'];
+const INPUT_TYPES: InputType[] = ['text', 'url', 'image', 'video', 'social', 'audio'];
+const isMediaType = (t: unknown) => t === 'image' || t === 'video' || t === 'audio';
 
 // Shared with the Telegram bot (server/verification.ts); applyMediaVerdict re-exported for tests
 export { applyMediaVerdict };
@@ -82,8 +83,8 @@ apiRouter.post('/claims/extract', optionalAuth, guardChecks, async (req: Request
 });
 
 // Universal verification endpoint
-// Text checks stay open; image/video checks need sign-in and are rate limited (they call paid APIs)
-apiRouter.post('/verify', optionalAuth, guardMedia((req) => req.body?.inputType === 'image' || req.body?.inputType === 'video'), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
+// Text checks stay open; image, video and voice-note checks need sign-in and are rate limited (they call paid APIs)
+apiRouter.post('/verify', optionalAuth, guardMedia((req) => isMediaType(req.body?.inputType)), guardChecks, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { content, inputType, language, claimContext } = req.body;
     if (!content || typeof content !== 'string' || !content.trim()) {
@@ -268,7 +269,8 @@ apiRouter.post('/bot/message', optionalAuth, guardMedia((req) => !!req.body?.med
     const fresh = req.body.fresh === true;
     let outcome: { result: VerificationResult; cached: boolean };
     if (mediaUrl) {
-      outcome = await runVerification(mediaUrl, mediaType === 'video' ? 'video' : 'image', language || 'en', text, { fresh });
+      const kind = mediaType === 'video' ? 'video' : mediaType === 'audio' || mediaType === 'voice' ? 'audio' : 'image';
+      outcome = await runVerification(mediaUrl, kind, language || 'en', text, { fresh });
     } else {
       const isLink = /^https?:\/\/\S+$/i.test(String(text).trim());
       outcome = await runVerification(String(text), isLink ? 'url' : 'social', language || 'en', undefined, { fresh });

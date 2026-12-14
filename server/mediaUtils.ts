@@ -23,7 +23,18 @@ function sniffMime(buf: Buffer, fallback: string): string {
   if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
   if (buf.length >= 6 && buf.toString('ascii', 0, 3) === 'GIF') return 'image/gif';
-  if (buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'OggS') return 'audio/ogg';
+  if (buf.length >= 4 && buf.toString('ascii', 0, 4) === 'fLaC') return 'audio/flac';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE') return 'audio/wav';
+  if (buf.length >= 6 && buf.toString('ascii', 0, 6) === '#!AMR\n') return 'audio/amr';
+  if (buf.length >= 3 && buf.toString('ascii', 0, 3) === 'ID3') return 'audio/mpeg';
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0) return 'audio/aac'; // ADTS AAC
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return 'audio/mpeg'; // MP3 frame
+  if (buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp') {
+    // .m4a / voice memos are MP4 files with an audio brand (or uploaded as audio/*)
+    const brand = buf.toString('ascii', 8, 12);
+    return /^M4[ABP]/.test(brand) || fallback.startsWith('audio/') ? 'audio/mp4' : 'video/mp4';
+  }
   if (buf.length >= 4 && buf.readUInt32BE(0) === 0x1a45dfa3) return 'video/webm';
   return fallback;
 }

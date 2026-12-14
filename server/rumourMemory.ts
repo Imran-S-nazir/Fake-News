@@ -126,7 +126,7 @@ const evidenceOf = (r: VerificationResult) => [...(r.contradicting_evidence || [
 export function isRememberable(r: VerificationResult): boolean {
   if (r.analysisPerformed === false || r.cachedFrom || r.rumourMatch?.reused) return false;
   if (!REMEMBER_VERDICTS.has(r.verdict) || r.confidence === 'LOW') return false;
-  if (r.inputType !== 'text' && r.inputType !== 'social') return false;
+  if (r.inputType !== 'text' && r.inputType !== 'social' && r.inputType !== 'audio') return false;
   const ev = evidenceOf(r);
   return ev.some((e) => !!e.factChecker) || ev.length >= 2;
 }
@@ -146,8 +146,9 @@ export async function rememberRumour(result: VerificationResult, messageText: st
     const mem = await load();
     // Already remembered (the same rumour, or one so close it would have been reused)
     if (mem.some((m) => m.row.language === result.language && m.texts.some((t) => similarity(t, match_text) >= reuseThreshold()))) return;
-    const { media_forensics, rumourMatch, redFlags, ...stored } = result;
-    void media_forensics; void rumourMatch; void redFlags;
+    // Input-specific panels (text read from an image, a voice transcript) belong to that input, not to later matches
+    const { media_forensics, rumourMatch, redFlags, imageText, voiceText, ...stored } = result;
+    void media_forensics; void rumourMatch; void redFlags; void imageText; void voiceText;
     const row: RumourRow = {
       id: `rum-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       language: result.language,

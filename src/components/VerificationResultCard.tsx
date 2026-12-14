@@ -26,6 +26,7 @@ import { RedFlagsPanel } from './RedFlagsPanel';
 import { ListenButton } from './ListenButton';
 import { RumourMemoryNotice } from './RumourMemoryNotice';
 import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
+import { VoiceTranscriptPanel } from './VoiceTranscriptPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
 import { SourceDetailModal } from './SourceDetailModal';
 import { useBookmarks } from '../context/BookmarksContext';
@@ -290,6 +291,7 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
         </section>
 
         {result.imageText && <ImageTextPanel reading={result.imageText} />}
+        {result.voiceText && <VoiceTranscriptPanel voice={result.voiceText} />}
 
         {/* 3. Executive Verification Summary */}
         <section id="section-summary" className="p-4 rounded-xl bg-[#F8F7F3] dark:bg-slate-900/60 border border-[#E2E5E9] dark:border-slate-800">

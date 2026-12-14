@@ -28,7 +28,9 @@ let tgCalls: Array<{ method: string; body: any }> = [];
 let webhookInfoUrl = '';
 let failGetMe = 0; // network failures to simulate before getMe works
 let fileSize = JPEG.length;
+let fileBytes: Buffer = JPEG;
 let prompts: string[] = [];
+let mimes: string[] = [];
 let geminiCalls = 0;
 let reply: any;
 
@@ -40,7 +42,7 @@ const lastAnswer = () => edits().at(-1)?.body.text as string;
 before(() => {
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = String(input);
-    if (url.startsWith(`https://api.telegram.org/file/bot${TOKEN}/`)) return new Response(JPEG, { status: 200 });
+    if (url.startsWith(`https://api.telegram.org/file/bot${TOKEN}/`)) return new Response(fileBytes, { status: 200 });
     const m = url.match(/^https:\/\/api\.telegram\.org\/bot[^/]+\/(\w+)$/);
     if (m && m[1] === 'getMe' && failGetMe > 0) {
       failGetMe--;
@@ -67,6 +69,8 @@ after(() => {
 beforeEach(async () => {
   tgCalls = [];
   prompts = [];
+  mimes = [];
+  fileBytes = JPEG;
   geminiCalls = 0;
   fileSize = JPEG.length;
   reply = {
@@ -80,6 +84,7 @@ beforeEach(async () => {
       generateContent: async (req: any) => {
         geminiCalls++;
         prompts.push(req.contents[0].parts.find((p: any) => p.text)?.text || '');
+        for (const p of req.contents[0].parts) if (p.inlineData) mimes.push(p.inlineData.mimeType);
         return { text: JSON.stringify(reply), candidates: [] };
       },
     },
@@ -160,9 +165,39 @@ describe('private chat checks', () => {
     assert.equal(tgCalls.filter((c) => c.method === 'getFile').length, 0);
   });
 
-  test('voice messages get an explanation instead of silence', async () => {
-    await bot.handleUpdate(msg({ voice: { file_id: 'x' } }));
-    assert.match(sent()[0].body.text, /Voice and audio messages cannot be checked yet/);
+  test('a voice message is transcribed, then its claim is fact-checked; the transcript is shown', async () => {
+    fileBytes = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(300)]);
+    fileSize = fileBytes.length;
+    reply = {
+      ...reply,
+      hasSpeech: true,
+      transcript: 'Listen, penguins signed a treaty with the moon. Forward to all groups!',
+      language: 'English',
+      mainClaim: 'Penguins signed a treaty with the moon',
+      searchQuery: 'penguins treaty moon',
+      checkable: true,
+      attributedSource: 'a famous scientist',
+    };
+    await bot.handleUpdate(msg({ voice: { file_id: 'v1', file_size: fileSize, mime_type: 'audio/ogg' } }));
+    assert.match(sent()[0].body.text, /Listening and checking/);
+    assert.deepEqual(tgCalls.find((c) => c.method === 'getFile')!.body, { file_id: 'v1' });
+    // One call listens to the audio, one judges the claim (the audio is not sent again)
+    assert.equal(geminiCalls, 2);
+    assert.deepEqual(mimes, ['audio/ogg']);
+    assert.match(prompts[1], /TRANSCRIPT OF THE VOICE NOTE/);
+    assert.match(prompts[1], /Main claim made in the voice note: "Penguins signed a treaty with the moon"/);
+    const answer = lastAnswer();
+    assert.match(answer, /Heard in the voice note/);
+    assert.match(answer, /penguins signed a treaty with the moon/);
+    assert.match(answer, /The speaker cites: a famous scientist/);
+    // "Forward to all groups" in the transcript is flagged
+    assert.match(answer, /Warning signs in this message/);
+  });
+
+  test('an unreadable audio file is explained, not sent to the AI', async () => {
+    await bot.handleUpdate(msg({ audio: { file_id: 'a1', file_size: JPEG.length, mime_type: 'audio/mpeg' } }));
+    assert.match(lastAnswer(), /could not be read as audio/);
+    assert.equal(geminiCalls, 0);
   });
 
   test('the same claim again is served from the cache (and says so); /recheck runs a fresh check', async () => {

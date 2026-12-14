@@ -231,7 +231,7 @@ export async function extractClaims(text: string, language: string = 'en'): Prom
 
 export async function verifyClaim(
   content: string,
-  inputType: 'text' | 'url' | 'image' | 'video' | 'social',
+  inputType: 'text' | 'url' | 'image' | 'video' | 'social' | 'audio',
   language: string = 'en',
   claimContext?: string,
   opts: { fresh?: boolean } = {}

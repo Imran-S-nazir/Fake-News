@@ -109,8 +109,8 @@ export function guardMedia(isMedia: (req: AuthenticatedRequest) => boolean = () 
       res.status(429).json({
         error:
           limited.scope === 'user'
-            ? `You have reached the limit of ${mediaLimits().perUser} image/video checks per ${windowLabel(mediaLimits().windowMs)}. Try again in ${formatWait(limited.retryAfterSec)}.`
-            : `The server is handling too many image/video checks right now. Try again in ${formatWait(limited.retryAfterSec)}.`,
+            ? `You have reached the limit of ${mediaLimits().perUser} image, video and voice-note checks per ${windowLabel(mediaLimits().windowMs)}. Try again in ${formatWait(limited.retryAfterSec)}.`
+            : `The server is handling too many image, video and voice-note checks right now. Try again in ${formatWait(limited.retryAfterSec)}.`,
       });
     });
   };

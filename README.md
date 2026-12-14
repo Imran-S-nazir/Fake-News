@@ -5,7 +5,7 @@ Gemini for claim analysis and vision, and a Python (OpenCV + PyWavelets) worker 
 
 ## Features
 
-- **Verify text** claims, **article URLs** (the server fetches and reads the article), **images** and **videos** (URL or file upload)
+- **Verify text** claims, **article URLs** (the server fetches and reads the article), **images**, **videos** and **voice notes** (URL or file upload)
 - **Media forensics**: image noise-level analysis (not camera identification), Error Level Analysis heatmap, EXIF metadata, video frame anomalies, and AI visual inspection
 - **Multilingual** checks (English, Hindi, Hinglish, Bengali, Tamil, Telugu, Marathi), with answers in the chosen language
 - **Social post scanner** and a **WhatsApp-style verification bot** (text, image attachments, voice input)
@@ -186,7 +186,7 @@ People send or forward a claim, link, photo, screenshot or video to the bot and 
 - **Groups:** add the bot, then reply to a message with `/check` (or `/check some claim`). Other messages are ignored.
 - **Commands:** `/check`, `/recheck` (repeat without saved results), `/lang hi|en|hinglish|bn|ta|te|mr`, `/help`.
 - **Limits:** 20 checks per user per hour (`TELEGRAM_RATE_LIMIT_PER_USER`); images and videos also count toward the
-  media limits. Files over 20 MB cannot be downloaded by bots. Voice messages are not supported yet.
+  media limits. Files over 20 MB cannot be downloaded by bots. Voice messages and audio files are transcribed and their claim is checked.
 - **Access:** anyone who finds the bot can use it (on your API quotas). Set `TELEGRAM_ALLOWED_USERS` to restrict it.
 - It uses long polling, so it works on your own PC without a public address. Only one running server may use a token
   (a second one logs a 409 conflict). Chat language settings are kept in memory and reset on restart.
@@ -234,6 +234,24 @@ for `RUMOUR_MEMORY_DAYS` (default 90) in the `rumours` table (`server/rumourMemo
   laptop" vs "free scooty") score about 0.8.
 - Only public rumours are remembered (confident debunks with real sources), matching is per language, and other users
   see only the earlier result, never the text someone submitted. "Re-check" always runs a fresh analysis.
+
+## Voice-note fact-check
+
+WhatsApp voice forwards are common in India and most fact-checking tools ignore them. The **Voice note** tab (and
+voice messages sent to the Telegram bot) accept OGG/Opus, MP3, M4A, WAV, AAC and FLAC files up to 15 MB:
+
+1. **Transcribe.** With `BACKUP_AI_API_KEY` set, the backup provider's speech-to-text model (`BACKUP_AI_TRANSCRIBE_MODEL`,
+   default `whisper-large-v3-turbo` on Groq) writes down what was said, usually in under a second, and the backup AI
+   picks out the main claim and who the speaker cites ("my cousin in the bank"). Without it, or when it fails, Gemini
+   listens to the audio and does both in one call.
+2. **Check the claim** like a typed message: fact-checker and web search, the Gemini verdict (backup AI when Gemini is
+   down), evidence rules, red flags from the transcript and rumour memory (a voice note repeating a debunked forward
+   is answered at once).
+3. The result shows a **"What was said in the voice note"** panel with the transcript and the claim checked.
+
+It checks **what is said**, not whether the voice is genuine: cloned-voice detection is not done, and the result says
+so. AMR call recordings cannot be transcribed (convert them to MP3 or M4A). Voice notes need sign-in and count toward
+the media limits. The audio is never stored; only the transcript is kept with the result.
 
 ## Listen to the verdict
 

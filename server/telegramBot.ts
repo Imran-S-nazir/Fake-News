@@ -5,7 +5,7 @@ import { takeMediaSlot, refundMediaSlot, mediaLimits } from './mediaGuard';
 import { SUPPORTED_LANGUAGES } from '../src/data/knowledgeBase';
 
 /**
- * Telegram bot: people send or forward a message, link, photo, screenshot or video and get a verdict back.
+ * Telegram bot: people send or forward a message, link, photo, screenshot, video or voice note and get a verdict back.
  *
  * Runs inside the server with long polling (no public URL needed) when TELEGRAM_BOT_TOKEN is set.
  *  - Private chats: every message is checked.
@@ -120,7 +120,7 @@ export interface CheckRequest {
   fileId?: string;
   fileSize?: number;
   mimeType?: string;
-  mediaType?: 'image' | 'video';
+  mediaType?: 'image' | 'video' | 'audio';
   caption?: string;
 }
 
@@ -138,9 +138,13 @@ export function requestFromMessage(m: any): CheckRequest | { unsupported: string
     const mime = String(m.document.mime_type || '');
     if (mime.startsWith('image/')) return { kind: 'media', mediaType: 'image', fileId: m.document.file_id, fileSize: m.document.file_size, mimeType: mime, caption };
     if (mime.startsWith('video/')) return { kind: 'media', mediaType: 'video', fileId: m.document.file_id, fileSize: m.document.file_size, mimeType: mime, caption };
-    return { unsupported: 'Only text, links, photos and videos can be checked.' };
+    if (mime.startsWith('audio/')) return { kind: 'media', mediaType: 'audio', fileId: m.document.file_id, fileSize: m.document.file_size, mimeType: mime, caption };
+    return { unsupported: 'Only text, links, photos, videos and voice notes can be checked.' };
   }
-  if (m.voice || m.audio || m.video_note) return { unsupported: 'Voice and audio messages cannot be checked yet. Send the claim as text, or a photo/video.' };
+  // Voice messages are OGG/Opus; forwarded audio files keep their own type
+  if (m.voice) return { kind: 'media', mediaType: 'audio', fileId: m.voice.file_id, fileSize: m.voice.file_size, mimeType: m.voice.mime_type || 'audio/ogg', caption };
+  if (m.audio) return { kind: 'media', mediaType: 'audio', fileId: m.audio.file_id, fileSize: m.audio.file_size, mimeType: m.audio.mime_type || 'audio/mpeg', caption };
+  if (m.video_note) return { kind: 'media', mediaType: 'video', fileId: m.video_note.file_id, fileSize: m.video_note.file_size, mimeType: 'video/mp4', caption };
   if (m.sticker) return null;
   if (typeof m.text === 'string' && m.text.trim()) return { kind: 'text', text: m.text.trim().slice(0, 4000) };
   return null;
@@ -176,6 +180,10 @@ export function formatResult(r: VerificationResult): string {
   lines.push(`${VERDICT_ICON[r.verdict] || '🔍'} <b>${esc(r.verdict)}</b> (${CONF[r.confidence] || 'low'} confidence)`);
   if (r.claim) lines.push(`\n<b>Claim:</b> ${esc(cut(r.claim, 220))}`);
   if (r.imageText?.hasText && r.imageText.attributedSource) lines.push(`<i>Image presented as coming from: ${esc(cut(r.imageText.attributedSource, 80))}</i>`);
+  if (r.voiceText?.hasSpeech) {
+    lines.push(`\n🎙️ <b>Heard in the voice note:</b> <i>"${esc(cut(r.voiceText.transcript, 300))}"</i>`);
+    if (r.voiceText.attributedSource) lines.push(`<i>The speaker cites: ${esc(cut(r.voiceText.attributedSource, 80))} (naming a source is not evidence).</i>`);
+  }
   if (r.summary) lines.push(`\n${esc(cut(r.summary, 700))}`);
 
   const p = r.media_forensics?.imagePipeline;
@@ -211,9 +219,10 @@ export function formatResult(r: VerificationResult): string {
 }
 
 const HELP = `<b>TruthCheck bot</b>
-Send or forward me a claim, a link, a photo or screenshot, or a short video, and I will check it against published fact-checks and live news.
+Send or forward me a claim, a link, a photo or screenshot, a short video or a voice note, and I will check it against published fact-checks and live news.
 
 • Add a caption to a photo or video to say what it supposedly shows.
+• Voice notes: I write down what is said and check the claim (I cannot tell whether the voice itself is real or cloned).
 • In groups, reply to a message with /check, or write <code>/check claim text</code>.
 • /lang hi (or en, hinglish, bn, ta, te, mr) sets the reply language.
 • /recheck repeats your last check without using saved results.
@@ -270,7 +279,7 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
     const limited = takeMediaSlot(userKey, at);
     if (limited) {
       refundUserSlot(userKey, at);
-      await reply(chatId, replyTo, `⏳ Too many image/video checks right now (limit ${mediaLimits().perUser} per hour). Try again in ${Math.ceil(limited.retryAfterSec / 60)} min.`);
+      await reply(chatId, replyTo, `⏳ Too many image, video and voice-note checks right now (limit ${mediaLimits().perUser} per hour). Try again in ${Math.ceil(limited.retryAfterSec / 60)} min.`);
       return;
     }
     mediaSlotAt = at;
@@ -281,7 +290,7 @@ async function runCheck(chatId: number, user: any, replyTo: number | undefined, 
   const started = Date.now();
   const tag = `${req.kind === 'media' ? req.mediaType : 'text'} check (chat …${String(chatId).slice(-4)})`;
   console.log(`[Telegram] ${tag} started`);
-  const status = await reply(chatId, replyTo, req.kind === 'media' ? '🔍 Checking… images and videos take 10–60 seconds.' : '🔍 Checking… this usually takes 10–30 seconds.').catch(() => undefined);
+  const status = await reply(chatId, replyTo, req.kind === 'media' ? (req.mediaType === 'audio' ? '🎙️ Listening and checking… voice notes take 10–40 seconds.' : '🔍 Checking… images and videos take 10–60 seconds.') : '🔍 Checking… this usually takes 10–30 seconds.').catch(() => undefined);
   tg('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => {});
 
   try {
@@ -488,7 +497,7 @@ export function telegramWebhookHandler(req: { headers: Record<string, any>; body
   const update = req.body;
   if (!update || seenBefore(update.update_id)) return;
   const m = update.message;
-  const what = !m ? 'other' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : 'other';
+  const what = !m ? 'other' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : m.voice || m.audio ? 'voice' : 'other';
   console.log(`[Telegram] received ${what}${m?.chat ? ` (${m.chat.type} chat …${String(m.chat.id).slice(-4)})` : ''} via webhook`);
   enqueue(update);
 }
@@ -603,7 +612,7 @@ async function pollLoop() {
         offset = Math.max(offset, u.update_id + 1);
         // One line per incoming message (its kind only, never the content), so delivery problems can be told apart from check problems
         const m = u.message;
-        const what = !m ? Object.keys(u).filter((k) => k !== 'update_id').join(',') || 'unknown' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : 'other';
+        const what = !m ? Object.keys(u).filter((k) => k !== 'update_id').join(',') || 'unknown' : m.text?.startsWith('/') ? 'command' : m.text ? 'text' : m.photo ? 'photo' : m.video ? 'video' : m.voice || m.audio ? 'voice' : 'other';
         console.log(`[Telegram] received ${what}${m?.chat ? ` (${m.chat.type} chat …${String(m.chat.id).slice(-4)})` : ''}`);
         enqueue(u);
       }

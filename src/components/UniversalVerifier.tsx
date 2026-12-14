@@ -14,6 +14,7 @@ import {
   Building2,
   Upload,
   X,
+  FileAudio,
 } from 'lucide-react';
 import { VerificationResult } from '../types';
 import { verifyClaim, fileToDataUrl } from '../services/apiClient';
@@ -27,7 +28,7 @@ interface UniversalVerifierProps {
   onSaveResult?: (res: VerificationResult) => void;
 }
 
-type InputTab = 'text' | 'url' | 'image' | 'video';
+type InputTab = 'text' | 'url' | 'image' | 'video' | 'audio';
 
 export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
   initialQuery,
@@ -78,6 +79,11 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
     video: [
       { label: 'Frame-by-frame noise comparison', icon: Video },
       { label: 'AI visual review of the video (files up to 15 MB)', icon: Building2 },
+    ],
+    audio: [
+      { label: 'AI writes down what is said in the voice note', icon: FileAudio },
+      { label: 'Search published fact-checks and the web for its claim', icon: Database },
+      { label: 'AI compares the claim with the evidence', icon: Building2 },
     ],
   };
 
@@ -133,10 +139,16 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
   };
 
   const handleVerify = async () => {
-    const isMediaTab = activeTab === 'image' || activeTab === 'video';
+    const isMediaTab = activeTab === 'image' || activeTab === 'video' || activeTab === 'audio';
     const mainInput = isMediaTab && uploadedFile ? uploadedFile.dataUrl : contentInput.trim();
     if (!mainInput) {
-      setErrorMessage(isMediaTab ? `Please paste a ${activeTab} URL or upload a file.` : 'Please enter text or a URL to verify.');
+      setErrorMessage(
+        activeTab === 'audio'
+          ? 'Please upload a voice note or paste a direct link to an audio file.'
+          : isMediaTab
+          ? `Please paste a ${activeTab} URL or upload a file.`
+          : 'Please enter text or a URL to verify.'
+      );
       return;
     }
     if (activeTab === 'url' && !/^https?:\/\//i.test(mainInput)) {
@@ -228,6 +240,19 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
             >
               <Video className="w-3.5 h-3.5" />
               <span>Video</span>
+            </button>
+
+            <button
+              id="input-tab-audio"
+              onClick={() => switchTab('audio')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+                activeTab === 'audio'
+                  ? 'bg-[#0F766E] text-white shadow-sm'
+                  : 'text-[#64748B] dark:text-slate-400 hover:text-[#172033] dark:hover:text-slate-200'
+              }`}
+            >
+              <FileAudio className="w-3.5 h-3.5" />
+              <span>Voice note</span>
             </button>
           </div>
 
@@ -382,6 +407,61 @@ export const UniversalVerifier: React.FC<UniversalVerifierProps> = ({
                 value={claimContext}
                 onChange={(e) => setClaimContext(e.target.value)}
                 placeholder="What claim is being made about this video? (optional)"
+                className="w-full bg-[#F8F7F3] dark:bg-slate-900/90 border border-[#E2E5E9] dark:border-slate-700 rounded-xl px-4 py-2.5 text-xs text-[#172033] dark:text-slate-100 placeholder-[#94A3B8] focus:outline-none focus:border-[#0F766E]"
+              />
+            </div>
+          )}
+
+          {activeTab === 'audio' && (
+            <div className="space-y-3">
+              {uploadedFile ? (
+                <div className="space-y-2 bg-[#F8F7F3] dark:bg-slate-900/90 border border-[#0F766E]/40 rounded-xl px-3 py-2">
+                  <div className="flex items-center gap-3">
+                    <FileAudio className="w-6 h-6 text-[#0F766E]" />
+                    <span className="flex-1 text-sm text-[#172033] dark:text-slate-100 truncate">{uploadedFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUploadedFile(null)}
+                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-[#64748B] cursor-pointer"
+                      title="Remove file"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <audio controls src={uploadedFile.dataUrl} className="w-full h-9" />
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="verifier-audio-input"
+                    type="text"
+                    value={contentInput}
+                    onChange={(e) => setContentInput(e.target.value)}
+                    placeholder="Paste a direct link to an audio file..."
+                    className="flex-1 bg-[#F8F7F3] dark:bg-slate-900/90 border border-[#E2E5E9] dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm text-[#172033] dark:text-slate-100 placeholder-[#94A3B8] focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <label className="px-4 py-2.5 rounded-xl border border-dashed border-[#0F766E]/60 text-[#0F766E] dark:text-teal-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer hover:bg-[#0F766E]/5 transition">
+                    <Upload className="w-4 h-4" />
+                    <span>Upload voice note</span>
+                    <input
+                      type="file"
+                      accept="audio/*,.ogg,.opus,.mp3,.m4a,.wav,.aac,.flac"
+                      className="hidden"
+                      onChange={handleFileSelected}
+                    />
+                  </label>
+                </div>
+              )}
+              <p className="text-[11px] text-[#64748B] dark:text-slate-400">
+                WhatsApp voice notes (.opus / .ogg), MP3, M4A, WAV, AAC or FLAC, up to 15 MB. TruthCheck writes down what is said and
+                fact-checks the claim. It does not judge whether the voice itself is real or AI-cloned.
+              </p>
+              <input
+                id="verifier-audio-context"
+                type="text"
+                value={claimContext}
+                onChange={(e) => setClaimContext(e.target.value)}
+                placeholder="Where did you get it, or what is it said to be? (optional)"
                 className="w-full bg-[#F8F7F3] dark:bg-slate-900/90 border border-[#E2E5E9] dark:border-slate-700 rounded-xl px-4 py-2.5 text-xs text-[#172033] dark:text-slate-100 placeholder-[#94A3B8] focus:outline-none focus:border-[#0F766E]"
               />
             </div>

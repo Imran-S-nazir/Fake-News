@@ -148,6 +148,8 @@ function inputLabelFor(result: VerificationResult): string {
       return result.imageText?.hasText && result.imageText.checkable ? 'Screenshot / image text' : 'Image';
     case 'video':
       return 'Video';
+    case 'audio':
+      return 'Voice note';
     case 'url':
       return 'Web article';
     case 'social':
