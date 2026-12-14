@@ -23,6 +23,7 @@ import { VerificationResult, Verdict, Confidence, SourceProfile, EvidenceItem } 
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { CachedNotice } from './CachedNotice';
 import { RedFlagsPanel } from './RedFlagsPanel';
+import { ListenButton } from './ListenButton';
 import { RumourMemoryNotice } from './RumourMemoryNotice';
 import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
@@ -226,6 +227,8 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
               <Share2 className="w-3.5 h-3.5" />
               <span>Share</span>
             </button>
+
+            <ListenButton result={result} />
 
             <button
               onClick={handleCopySummary}

@@ -235,6 +235,15 @@ for `RUMOUR_MEMORY_DAYS` (default 90) in the `rumours` table (`server/rumourMemo
 - Only public rumours are remembered (confident debunks with real sources), matching is per language, and other users
   see only the earlier result, never the text someone submitted. "Re-check" always runs a fresh analysis.
 
+## Listen to the verdict
+
+The **Listen** button on a result reads it aloud with the browser's built-in speech (free; nothing is uploaded): the
+verdict and confidence, the claim, the summary, the warning signs, and a reminder to read the sources. It speaks the
+result's language (`src/utils/speechText.ts`): Hindi, Bengali, Tamil, Telugu and Marathi use an Indian voice for that
+language when the device has one, and English and Hinglish an Indian English voice. Without a matching voice it still
+tries and shows how to add one in the device's text-to-speech settings. Chrome, Edge and Android phones offer Indian
+language voices.
+
 ## Result cache
 
 Identical checks reuse the earlier result (`server/resultCache.ts`, stored in the SQLite table `result_cache`):
