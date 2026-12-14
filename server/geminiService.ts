@@ -1501,5 +1501,9 @@ The video file is too large to send whole, so these are ${keyFrames.length} fram
     reverseContextNote: vision?.data.contextNote || 'No contextual analysis available.',
     frameAnalysis: isVideo ? worker?.frameAnalysis : undefined,
     analysisEngines: engines,
+    ...(!isVideo && isFingerprints(worker?.fingerprints) ? { fingerprints: worker.fingerprints } : {}),
   };
 }
+
+const isFingerprints = (f: any): f is MediaForensicsReport['fingerprints'] =>
+  !!f && ['full', 'centre', 'mirrored'].every((k) => typeof f[k] === 'string' && /^[0-9a-f]{16}$/.test(f[k]));

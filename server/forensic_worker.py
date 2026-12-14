@@ -112,6 +112,40 @@ def ela_analysis(img: np.ndarray) -> dict:
     return {"elaScore": score, "elaHeatmapDataUrl": to_data_url(amplified)}
 
 
+def phash(gray: np.ndarray) -> str:
+    """64-bit perceptual hash (DCT of a 32x32 thumbnail, 8x8 low frequencies above their median), as 16 hex digits.
+    Stays nearly the same when a photo is resized, recompressed or slightly recoloured."""
+    small = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    low = cv2.dct(small)[:8, :8].flatten()
+    bits = low > np.median(low[1:])
+    value = 0
+    for b in bits:
+        value = (value << 1) | int(b)
+    return f"{value:016x}"
+
+
+def has_structure(gray: np.ndarray) -> bool:
+    """False for pictures too plain to fingerprint reliably (flat colours, smooth gradients): most of their
+    low-frequency coefficients are near zero, so tiny changes flip the hash bits and unrelated plain graphics
+    could look alike."""
+    small = cv2.resize(gray, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
+    ac = np.abs(cv2.dct(small)[:8, :8].flatten()[1:])
+    peak = float(ac.max())
+    return peak > 1.0 and int((ac > 0.02 * peak).sum()) >= 24
+
+
+def fingerprints(gray: np.ndarray):
+    """Fingerprints for recognising a recycled photo: the whole picture, its centre (so a copy with cropped edges
+    or added borders still matches) and its mirror image (reshared photos are often flipped). None when the picture
+    is too plain to fingerprint."""
+    if not has_structure(gray):
+        return None
+    h, w = gray.shape[:2]
+    my, mx = int(h * 0.1), int(w * 0.1)
+    centre = gray[my:h - my, mx:w - mx] if h - 2 * my >= 16 and w - 2 * mx >= 16 else gray
+    return {"full": phash(gray), "centre": phash(centre), "mirrored": phash(cv2.flip(gray, 1))}
+
+
 def analyze_image(data: bytes) -> dict:
     img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
     if img is None:
@@ -121,6 +155,9 @@ def analyze_image(data: bytes) -> dict:
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     result = noise_level_analysis(gray)
     result.update(ela_analysis(small))
+    fp = fingerprints(gray)
+    if fp:
+        result["fingerprints"] = fp
     result["resolution"] = f"{w} x {h} px"
     result["isJpeg"] = data[:3] == b'\xff\xd8\xff'
     return result

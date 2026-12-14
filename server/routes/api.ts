@@ -29,6 +29,7 @@ import { asyncHandler } from '../asyncHandler';
 import { databaseHealth } from '../db';
 import { telegramStatus } from '../telegramBot';
 import { persistResult, runVerification, applyMediaVerdict } from '../verification';
+import { findSimilarPhoto, photoMatchFrom, rememberPhoto, photoRecordFromReport } from '../photoMemory';
 import {
   withResultCache,
   cacheKey,
@@ -149,7 +150,13 @@ apiRouter.post('/media/forensics', guardMedia(), async (req: AuthenticatedReques
       cacheable: isCompleteForensics,
     });
     if (out.hit) refundMediaSlotFor(req);
-    res.json(out.hit ? { ...out.value, cachedFrom: out.cachedAt } : out.value);
+    if (out.hit) return res.json({ ...out.value, cachedFrom: out.cachedAt });
+    // Recycled photo: this picture matches one an earlier check flagged
+    const report = out.value;
+    const hit = type === 'image' ? await findSimilarPhoto(report.fingerprints) : null;
+    if (hit) report.photoMatch = await photoMatchFrom(hit);
+    await rememberPhoto(photoRecordFromReport(report));
+    res.json(report);
   } catch (err: any) {
     res.status(500).json({ error: 'Media forensics failed', details: err.message });
   }

@@ -25,6 +25,7 @@ import { CachedNotice } from './CachedNotice';
 import { RedFlagsPanel } from './RedFlagsPanel';
 import { ListenButton } from './ListenButton';
 import { RumourMemoryNotice } from './RumourMemoryNotice';
+import { RecycledPhotoNotice } from './RecycledPhotoNotice';
 import { ImageTextPanel, isTextImageReading } from './ImageTextPanel';
 import { VoiceTranscriptPanel } from './VoiceTranscriptPanel';
 import { CURATED_SOURCES } from '../data/knowledgeBase';
@@ -161,6 +162,12 @@ export const VerificationResultCard: React.FC<VerificationResultCardProps> = ({
       {result.rumourMatch && (
         <div className="px-6 pt-4">
           <RumourMemoryNotice match={result.rumourMatch} onRecheck={onRecheck} />
+        </div>
+      )}
+
+      {result.photoMatch && (
+        <div className="px-6 pt-4">
+          <RecycledPhotoNotice match={result.photoMatch} />
         </div>
       )}
 

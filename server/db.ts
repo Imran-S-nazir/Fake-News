@@ -158,6 +158,21 @@ async function initDatabase(db: Client) {
       times_seen INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_rumours_created_at ON rumours(created_at DESC);
+    CREATE TABLE IF NOT EXISTS photo_memory (
+      id TEXT PRIMARY KEY,
+      fp_full TEXT NOT NULL,
+      fp_centre TEXT NOT NULL,
+      fp_mirrored TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      confidence TEXT NOT NULL,
+      claim TEXT NOT NULL,
+      assessment TEXT,
+      source_name TEXT,
+      source_url TEXT,
+      created_at TEXT NOT NULL,
+      times_seen INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_photo_memory_created_at ON photo_memory(created_at DESC);
   `);
 
   // Foreign keys are not enforced (enabling them would make upserts cascade-delete bookmarks and reject saves for
@@ -416,4 +431,37 @@ export async function recentRumours(sinceIso: string, limit: number): Promise<Ru
 
 export async function markRumourSeen(id: string): Promise<void> {
   await run('UPDATE rumours SET times_seen = times_seen + 1 WHERE id = ?', [id]);
+}
+
+// Photo memory (server/photoMemory.ts): fingerprints of flagged photos, so recycled copies are recognised.
+// Only fingerprints and the earlier verdict are kept, never the picture.
+export interface PhotoRow {
+  id: string;
+  fp_full: string;
+  fp_centre: string;
+  fp_mirrored: string;
+  verdict: string;
+  confidence: string;
+  claim: string;
+  assessment: string | null;
+  source_name: string | null;
+  source_url: string | null;
+  created_at: string;
+  times_seen: number;
+}
+
+export async function addPhoto(row: PhotoRow): Promise<void> {
+  await run(
+    `INSERT INTO photo_memory (id, fp_full, fp_centre, fp_mirrored, verdict, confidence, claim, assessment, source_name, source_url, created_at, times_seen)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+    [row.id, row.fp_full, row.fp_centre, row.fp_mirrored, row.verdict, row.confidence, row.claim, row.assessment, row.source_name, row.source_url, row.created_at, row.times_seen],
+  );
+}
+
+export async function recentPhotos(sinceIso: string, limit: number): Promise<PhotoRow[]> {
+  return all<PhotoRow>('SELECT * FROM photo_memory WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?', [sinceIso, limit]);
+}
+
+export async function markPhotoSeen(id: string): Promise<void> {
+  await run('UPDATE photo_memory SET times_seen = times_seen + 1 WHERE id = ?', [id]);
 }

@@ -213,6 +213,11 @@ export function formatResult(r: VerificationResult): string {
     lines.push(`\n🧠 <i>Seen before: a similar rumour ("${esc(cut(m.claim, 120))}") was rated ${esc(m.verdict)} ${ago(m.checkedAt)}${m.source ? ` (${esc(m.source.name)})` : ''}.</i>`);
   }
 
+  const pm = r.photoMatch;
+  if (pm) {
+    lines.push(`\n🕘 <b>Recycled photo:</b> <i>this picture matches one checked ${ago(pm.checkedAt)} and rated ${esc(pm.verdict)} ("${esc(cut(pm.claim, 100))}"${pm.source ? `, ${esc(pm.source.name)}` : ''}). Old photos are often reshared with a new caption.</i>`);
+  }
+
   if (r.cachedFrom) lines.push(`\n♻️ <i>Same content was checked ${ago(r.cachedFrom)}; reused that result. Send /recheck for a fresh check.</i>`);
   lines.push('\n<i>TruthCheck gives evidence, not certainty. Check the sources before sharing.</i>');
   return lines.join('\n');

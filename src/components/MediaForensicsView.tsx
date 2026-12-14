@@ -23,6 +23,7 @@ import { MediaForensicsReport } from '../types';
 import { ImageSignalsPanel } from './ImageSignalsPanel';
 import { analyzeMedia, fileToDataUrl } from '../services/apiClient';
 import { CachedNotice } from './CachedNotice';
+import { RecycledPhotoNotice } from './RecycledPhotoNotice';
 import { ShareResultDialog } from './ShareResultDialog';
 import { buildForensicsShareModel } from '../utils/shareCard';
 
@@ -436,6 +437,8 @@ export const MediaForensicsView: React.FC = () => {
                 onRecheck={() => handleRunAnalysis(lastAnalysis.url, lastAnalysis.type, true)}
               />
             )}
+
+            {report?.photoMatch && <RecycledPhotoNotice match={report.photoMatch} />}
 
             {/* Combined five-signal image verdict */}
             {report?.imagePipeline && (

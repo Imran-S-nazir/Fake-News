@@ -5,6 +5,7 @@ import { loadMedia } from './mediaUtils';
 import { saveVerification } from './db';
 import { detectRedFlags } from './redFlags';
 import { findSimilarRumour, reuseRumour, rumourNote, rememberRumour, reuseThreshold } from './rumourMemory';
+import { findSimilarPhoto, photoMatchFrom, rememberPhoto, photoRecordFromResult } from './photoMemory';
 import {
   withResultCache,
   cacheKey,
@@ -102,7 +103,10 @@ export async function runVerification(
       compute: analyse,
       cacheable: isCompleteVerification,
     });
-    if (!out.hit) return { result: withRedFlags(out.value, mediaText(out.value), language), cached: false };
+    if (!out.hit) {
+      const fresh = type === 'image' ? await withPhotoMemory(out.value) : out.value;
+      return { result: withRedFlags(fresh, mediaText(fresh), language), cached: false };
+    }
     const reused = asReusedVerification(out.value, out.cachedAt);
     // The same file may have come from a different URL: show this request's input
     const display = content.trim().startsWith('data:') ? `[Uploaded ${type}]` : content.trim();
@@ -248,6 +252,19 @@ function voiceProblem(language: string, ctx: string, reason: string, voiceText?:
     safetyDisclaimer: 'No claim from this audio was fact-checked.',
     analysisPerformed: false,
   };
+}
+
+/**
+ * Recycled photos: notes when this picture matches a photo an earlier check flagged (resized, recompressed, cropped
+ * or mirrored copies included), then remembers it if this check flagged it. Text images are left to rumour memory.
+ */
+async function withPhotoMemory(result: VerificationResult): Promise<VerificationResult> {
+  const fp = result.media_forensics?.fingerprints;
+  if (!fp || isTextImage(result.imageText) || result.analysisPerformed === false) return result;
+  const hit = await findSimilarPhoto(fp);
+  if (hit) result.photoMatch = await photoMatchFrom(hit);
+  await rememberPhoto(photoRecordFromResult(result));
+  return result;
 }
 
 /** Adds the manipulation tactics found in the message text (rules only, no AI). */

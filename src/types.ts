@@ -279,6 +279,32 @@ export interface MediaForensicsReport {
   originalSourceUrl?: string;
   reverseContextNote?: string;
   frameAnalysis?: VideoFrameAnomaly[];
+  /** Images: perceptual fingerprints (16 hex digits each) used to recognise recycled photos (server/photoMemory.ts). */
+  fingerprints?: PhotoFingerprints;
+  /** A photo flagged in an earlier check that this image matches (Media Check page). */
+  photoMatch?: PhotoMatch;
+}
+
+export interface PhotoFingerprints {
+  full: string;
+  centre: string;
+  mirrored: string;
+}
+
+/** A recycled photo: this image matches one that an earlier check rated false, misleading or manipulated. */
+export interface PhotoMatch {
+  /** 0 to 64 bits different (0 = the same picture); matches are 10 or less. */
+  distance: number;
+  /** How the copy differs: the same picture (resized or recompressed), cropped or bordered, or mirrored. */
+  how: 'same' | 'cropped' | 'mirrored';
+  checkedAt: string;
+  claim: string;
+  verdict: Verdict;
+  confidence: Confidence;
+  /** The media assessment of the earlier check, when the picture itself was flagged. */
+  assessment?: MediaForensicsReport['assessment'];
+  source?: { name: string; url: string };
+  timesSeen: number;
 }
 
 export interface VerificationSourceCitation {
@@ -322,6 +348,8 @@ export interface VerificationResult {
   redFlags?: RedFlag[];
   /** A very similar rumour checked earlier: either this result was answered from it, or it is shown as a note. */
   rumourMatch?: RumourMatch;
+  /** Images: this photo was flagged in an earlier check (recycled photo). */
+  photoMatch?: PhotoMatch;
 }
 
 export type RedFlagKind =

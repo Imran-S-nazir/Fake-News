@@ -235,6 +235,24 @@ for `RUMOUR_MEMORY_DAYS` (default 90) in the `rumours` table (`server/rumourMemo
 - Only public rumours are remembered (confident debunks with real sources), matching is per language, and other users
   see only the earlier result, never the text someone submitted. "Re-check" always runs a fresh analysis.
 
+## Recycled photo detector
+
+Old photos are often reshared with a new false caption ("this is yesterday's flood"). When a photo is checked, the
+Python worker also computes **perceptual fingerprints** (`server/forensic_worker.py`: a 64-bit DCT hash of the whole
+picture, of its centre and of its mirror image). Unlike a file hash, they barely change when WhatsApp resizes and
+recompresses a picture, or when it is cropped, bordered or flipped. Photos that a check rated LIKELY FALSE,
+MISLEADING or MANIPULATED MEDIA, or judged AI-generated or manipulated (MEDIUM confidence or more), are remembered by
+fingerprint only, never the picture (`server/photoMemory.ts`, table `photo_memory`).
+
+When a matching photo comes in later, the fresh check still runs (the new caption may be a different claim) and a
+**"Recycled photo"** notice shows when it was checked, how it was rated, the claim and the fact-checker, on the
+verifier, the Media Check page and in the Telegram reply. Measured on real photos: resizing, recompression and
+mirroring gave distance 0, borders and 8% crops 2 to 6, brightening plus a caption strip 4 to 12, 15% crops 6 to 14,
+different photos 22 to 30; matches are 10 or less (`PHOTO_MATCH_DISTANCE`). Heavy crops can be missed. Screenshots
+and other text images are left to rumour memory (chat screenshots share one layout), and very plain pictures (flat
+colours, smooth gradients) are not fingerprinted because their hashes are unstable. `PHOTO_MEMORY_DAYS` (default 180;
+0 turns it off) sets how long photos are remembered.
+
 ## Voice-note fact-check
 
 WhatsApp voice forwards are common in India and most fact-checking tools ignore them. The **Voice note** tab (and
